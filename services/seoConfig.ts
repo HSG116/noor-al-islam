@@ -218,7 +218,13 @@ export function applySEO(view: ViewState | 'HOME', titleBase?: string, descBase?
 
   setMeta('description', fullDesc);
   setMeta('keywords', seo.keywords);
-  setMeta('robots', 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1');
+  const isPrivateRoute = view === 'ADMIN' || view === 'AUTH' || view === 'PROFILE';
+  setMeta(
+    'robots',
+    isPrivateRoute
+      ? 'noindex, nofollow'
+      : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+  );
   
   // Open Graph
   setMeta('og:type', seo.type || 'website');
@@ -253,7 +259,11 @@ export function applySEO(view: ViewState | 'HOME', titleBase?: string, descBase?
     name: fullTitle,
     description: fullDesc,
     url: canonical,
-    ...(seo.type === 'WebApplication' ? { applicationCategory: 'LifestyleApplication', operatingSystem: 'Any' } : {})
+    ...(seo.type === 'WebApplication' ? {
+      applicationCategory: 'LifestyleApplication',
+      operatingSystem: 'Any',
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    } : {})
   });
 
   // 2. BreadcrumbList Schema

@@ -34,10 +34,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ session, onNavigate }) => 
             setPlan(currentPlan);
 
             if (currentPlan && currentPlan.memorizationStyle === 'PRAYERS' && currentPlan.city && currentPlan.country) {
-                const timings = await prayerService.getPrayerTimes(currentPlan.city, currentPlan.country);
-                if (timings) {
-                    setPrayerTimes(timings);
-                    setNextPrayer(prayerService.getNextPrayer(timings));
+                const result = await prayerService.getPrayerTimes(currentPlan.city, currentPlan.country);
+                if (result) {
+                    setPrayerTimes(result.timings);
+                    setNextPrayer(prayerService.getNextPrayer(result.timings, result.timezone));
                 }
             }
 

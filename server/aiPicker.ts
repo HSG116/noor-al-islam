@@ -200,51 +200,65 @@ const CURATED_PASSAGES: Array<{
   { surah: 103, name: 'العصر',  en: 'Al-Asr',     start: 1,  end: 3,    mood: 'حكمة',       bg: 'sunset golden hour warm light time' },
 ];
 
-/** Pick a curated passage and dynamically set endAyah to match the target duration exactly. */
 export async function pickSmartPassage(targetSeconds: number, reciterEdition: string): Promise<SmartPassage> {
   const pool = CURATED_PASSAGES;
-  const longMediumSurahs = pool.filter(p => p.surah <= 78);
-  const shortSurahs = pool.filter(p => p.surah > 78);
   
-  let selectedPool = pool;
-  if (longMediumSurahs.length > 0 && shortSurahs.length > 0) {
-    // 90% chance to pick from long/medium surahs, 10% chance for short surahs
-    selectedPool = Math.random() < 0.9 ? longMediumSurahs : shortSurahs;
-  }
-
-  // Next, heavily prefer passages from the middle/end of the Surah (start > 1)
-  const middlePassages = selectedPool.filter(p => p.start > 1);
-  const startPassages = selectedPool.filter(p => p.start === 1);
-
-  let finalPool = selectedPool;
+  // Heavily prefer passages from the middle/end of the Surah (start > 1)
+  const middlePassages = pool.filter(p => p.start > 1);
+  const startPassages = pool.filter(p => p.start === 1);
+  let basePool = pool;
   if (middlePassages.length > 0 && startPassages.length > 0) {
-    // 95% chance to pick from the middle of the Surah, 5% to start from Ayah 1
-    finalPool = Math.random() < 0.95 ? middlePassages : startPassages;
-  } else if (middlePassages.length > 0) {
-    finalPool = middlePassages;
-  } else if (startPassages.length > 0) {
-    finalPool = startPassages;
+    // 95% chance to pick from the middle of the Surah
+    basePool = Math.random() < 0.95 ? middlePassages : startPassages;
   }
 
-  const p = finalPool[Math.floor(Math.random() * finalPool.length)];
+  let bestPassage = basePool[Math.floor(Math.random() * basePool.length)];
+  let bestEnd = bestPassage.start;
+  let maxAyahsFitted = 0;
 
-  let computedEnd = p.start;
-  try {
-    const { endAyah } = await calcEndAyah(p.surah, p.start, reciterEdition, targetSeconds);
-    computedEnd = endAyah;
-  } catch (err) {
-    console.error('Failed to fetch ayah durations, using fallback endAyah', err);
-    computedEnd = p.end;
+  // AI calculates exact time with text and audio! 
+  // It tries up to 6 random passages, checking their ACTUAL audio duration bounds.
+  for (let i = 0; i < 6; i++) {
+    const p = basePool[Math.floor(Math.random() * basePool.length)];
+
+    try {
+      const { endAyah } = await calcEndAyah(p.surah, p.start, reciterEdition, targetSeconds);
+      const ayahsFitted = endAyah - p.start + 1;
+      
+      // If this passage fits 4 or more ayahs within the target duration, we accept it immediately!
+      if (ayahsFitted >= 4) {
+         return {
+           surahNumber: p.surah,
+           surahName: p.name,
+           surahEnglishName: p.en,
+           startAyah: p.start,
+           endAyah: endAyah,
+           mood: p.mood,
+           backgroundQuery: p.bg,
+         };
+      }
+      
+      // Keep track of the passage that allowed the most ayahs to fit just in case
+      if (ayahsFitted > maxAyahsFitted) {
+         maxAyahsFitted = ayahsFitted;
+         bestPassage = p;
+         bestEnd = endAyah;
+      }
+    } catch (err) {
+      console.error('Error testing passage with actual audio duration', err);
+    }
   }
 
+  // If no perfect fit was found, we return the best one (even if it's less than 4 ayahs)
+  // to ensure the duration STRICTLY maxes out around targetSeconds.
   return {
-    surahNumber: p.surah,
-    surahName: p.name,
-    surahEnglishName: p.en,
-    startAyah: p.start,
-    endAyah: computedEnd,
-    mood: p.mood,
-    backgroundQuery: p.bg,
+    surahNumber: bestPassage.surah,
+    surahName: bestPassage.name,
+    surahEnglishName: bestPassage.en,
+    startAyah: bestPassage.start,
+    endAyah: bestEnd,
+    mood: bestPassage.mood,
+    backgroundQuery: bestPassage.bg,
   };
 }
 

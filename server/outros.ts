@@ -1,7 +1,7 @@
 import path from 'path';
 import fs from 'fs';
 
-export const OUTROS_DIR = path.resolve('server/assets/outros');
+export const OUTROS_DIR = path.resolve('public/outros');
 
 export interface OutroMeta {
   id: string;

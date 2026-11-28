@@ -435,7 +435,7 @@ export const Competitions: React.FC<{ session: any }> = ({ session }) => {
       )}
 
       {/* Tabs */}
-      <div className="sticky top-14 md:top-16 z-40 -mx-3 md:mx-0 px-3 md:px-0 py-2 bg-gradient-to-b from-[#0a0a1a] via-[#0a0a1a]/95 to-transparent backdrop-blur-xl">
+      <div className="sticky top-14 md:top-16 z-40 px-3 md:px-0 py-2 bg-gradient-to-b from-[#0a0a1a] via-[#0a0a1a]/95 to-transparent backdrop-blur-xl">
         <div className="flex gap-1.5 md:gap-2 overflow-x-auto pb-1 scrollbar-none justify-start md:justify-center" dir="ltr">
           {tabs.map(tab => {
             const Icon = tab.icon; const isActive = activeTab === tab.key;

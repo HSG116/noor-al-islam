@@ -138,6 +138,7 @@ export const Azkar: React.FC<{ session?: any }> = ({ session }) => {
     const [tasbihTotal, setTasbihTotal] = useState(0);
 
     const [duaCat, setDuaCat] = useState(-1);
+    const [dhikrIdx, setDhikrIdx] = useState(0);
     const touchStartX = useRef(0);
     const [todayTasbeeh, setTodayTasbeeh] = useState(0);
     const [recordingTasbeeh, setRecordingTasbeeh] = useState(false);

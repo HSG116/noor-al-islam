@@ -37,9 +37,28 @@ export const Radio: React.FC<RadioProps> = ({ session }) => {
     const [error, setError] = useState<string | null>(null);
     const [favorites, setFavorites] = useState<string[]>([]);
     const [activeCategory, setActiveCategory] = useState('all');
+    const [isBuffering, setIsBuffering] = useState(false);
+    const [isConnecting, setIsConnecting] = useState(false);
 
     const audioRef = useRef<HTMLAudioElement>(null);
     const isPlayingRef = useRef(false);
+    const isBufferingRef = useRef(false);
+    const activeUrlRef = useRef('');
+    const retryRef = useRef(0);
+    const userPauseRef = useRef(false);
+    const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const setBuffering = (val: boolean) => {
+        isBufferingRef.current = val;
+        setIsBuffering(val);
+    };
+
+    // Cleanup timers on unmount
+    useEffect(() => () => {
+        if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
+        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    }, []);
 
     // Load Favorites (local + server) & Fetch API
     useEffect(() => {
@@ -201,26 +220,66 @@ export const Radio: React.FC<RadioProps> = ({ session }) => {
         }
     };
 
-    const playStream = async (url: string) => {
-        if (!audioRef.current) return;
-        setError(null);
-        try {
-            audioRef.current.src = url;
-            audioRef.current.load();
-            
-            const playPromise = audioRef.current.play();
-            if (playPromise !== undefined) {
-                await playPromise;
-                setIsPlaying(true);
-                isPlayingRef.current = true;
-            }
-        } catch (err: any) {
-            if (err.name === 'AbortError') return;
-            // Prevent logging full error object if it contains circular refs (mostly browser dependent)
-            console.error("Playback failed for URL:", url);
-            setError('البث غير متاح حالياً لهذا المصدر');
+    const attemptReconnect = (url: string) => {
+        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+
+        if (retryRef.current >= 3) {
+            setError('تعذر تشغيل هذا المصدر، جرّب محطة أخرى');
             setIsPlaying(false);
             isPlayingRef.current = false;
+            setBuffering(false);
+            setIsConnecting(false);
+            retryRef.current = 0;
+            return;
+        }
+
+        retryRef.current += 1;
+        setBuffering(true);
+        setIsConnecting(true);
+        setError(`جاري إعادة الاتصال بالمحطة (محاولة ${retryRef.current} من 3)...`);
+
+        reconnectTimerRef.current = setTimeout(() => {
+            if (!audioRef.current || userPauseRef.current || activeUrlRef.current !== url) return;
+            audioRef.current.src = url;
+            audioRef.current.load();
+            const p = audioRef.current.play();
+            if (p) {
+                p.catch((err) => {
+                    if (err?.name === 'AbortError') return;
+                    if (!userPauseRef.current) attemptReconnect(url);
+                });
+            }
+        }, retryRef.current * 2000);
+    };
+
+    const startStallWatch = () => {
+        if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
+        if (userPauseRef.current) return;
+        stallTimerRef.current = setTimeout(() => {
+            if (isBufferingRef.current && !userPauseRef.current && activeUrlRef.current && audioRef.current && !audioRef.current.paused) {
+                console.log('Stream stalled, reconnecting...', activeUrlRef.current);
+                attemptReconnect(activeUrlRef.current);
+            }
+        }, 9000);
+    };
+
+    const playStream = (url: string) => {
+        if (!audioRef.current) return;
+        setError(null);
+        setIsConnecting(true);
+        setBuffering(false);
+        activeUrlRef.current = url;
+        retryRef.current = 0;
+        audioRef.current.src = url;
+        audioRef.current.load();
+        const p = audioRef.current.play();
+        if (p) {
+            p.catch((err) => {
+                if (err?.name === 'AbortError') return;
+                console.error("Playback failed for URL:", url);
+                setIsConnecting(false);
+                if (!userPauseRef.current) attemptReconnect(url);
+            });
         }
     };
 
@@ -228,11 +287,17 @@ export const Radio: React.FC<RadioProps> = ({ session }) => {
         if (!currentStation || !audioRef.current) return;
 
         if (isPlaying) {
+            userPauseRef.current = true;
+            if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
+            if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
             audioRef.current.pause();
             setIsPlaying(false);
             isPlayingRef.current = false;
+            setBuffering(false);
+            setIsConnecting(false);
         } else {
-            setIsPlaying(true); 
+            userPauseRef.current = false;
+            setIsPlaying(true);
             isPlayingRef.current = true;
             playStream(currentStation.url);
         }
@@ -246,8 +311,12 @@ export const Radio: React.FC<RadioProps> = ({ session }) => {
             return;
         }
 
+        userPauseRef.current = false;
         setIsPlaying(true);
         isPlayingRef.current = true;
+        setIsConnecting(true);
+        setBuffering(false);
+        setError(null);
         setCurrentStation(station);
     };
 
@@ -290,10 +359,22 @@ export const Radio: React.FC<RadioProps> = ({ session }) => {
                                 </div>
                             </div>
                             <div className="absolute -bottom-2 md:-bottom-4 left-1/2 -translate-x-1/2 bg-black/60 border border-white/5 px-2.5 py-1 md:px-4 md:py-1.5 rounded-full flex items-center gap-1.5 shadow-lg whitespace-nowrap z-20 backdrop-blur">
-                                <div className={`w-1.5 h-1.5 md:w-2 md:h-2 rounded-full ${isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-gray-500'}`}></div>
-                                <span className={`text-[7px] md:text-[9px] font-bold uppercase ${isPlaying ? 'text-emerald-300' : 'text-gray-400'}`}>
-                                    {isPlaying ? 'Live' : 'Offline'}
-                                </span>
+                                {isPlaying && !isBuffering ? (
+                                    <>
+                                        <div className="w-1.5 h-1.5 md:w-2 md:h-2 rounded-full bg-emerald-400 animate-pulse"></div>
+                                        <span className="text-[7px] md:text-[9px] font-bold uppercase text-emerald-300">Live</span>
+                                    </>
+                                ) : isBuffering || isConnecting ? (
+                                    <>
+                                        <div className="w-1.5 h-1.5 md:w-2 md:h-2 rounded-full bg-amber-400 animate-ping"></div>
+                                        <span className="text-[7px] md:text-[9px] font-bold uppercase text-amber-300">جاري التحميل...</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <div className="w-1.5 h-1.5 md:w-2 md:h-2 rounded-full bg-gray-500"></div>
+                                        <span className="text-[7px] md:text-[9px] font-bold uppercase text-gray-400">متوقف</span>
+                                    </>
+                                )}
                             </div>
                         </div>
 
@@ -310,6 +391,16 @@ export const Radio: React.FC<RadioProps> = ({ session }) => {
                                 <p className="text-gray-500 text-[10px] md:text-sm font-medium">
                                     استمع لأعذب التلاوات والبرامج الإسلامية على مدار الساعة
                                 </p>
+
+                                {(isPlaying || isBuffering) && (
+                                    <div className="flex items-end gap-1 h-3 md:h-5 justify-center md:justify-start mt-1" dir="ltr">
+                                        <span className="w-1 md:w-1.5 rounded-full bg-emerald-400 animate-[visualizer_0.9s_ease-in-out_infinite] h-full"></span>
+                                        <span className="w-1 md:w-1.5 rounded-full bg-emerald-500 animate-[visualizer_0.7s_ease-in-out_infinite] h-2/3"></span>
+                                        <span className="w-1 md:w-1.5 rounded-full bg-teal-400 animate-[visualizer_1.1s_ease-in-out_infinite] h-4/5"></span>
+                                        <span className="w-1 md:w-1.5 rounded-full bg-emerald-400 animate-[visualizer_0.8s_ease-in-out_infinite] h-3/5"></span>
+                                        <span className="w-1 md:w-1.5 rounded-full bg-emerald-500 animate-[visualizer_0.6s_ease-in-out_infinite] h-full"></span>
+                                    </div>
+                                )}
                             </div>
 
                             {error && (
@@ -437,12 +528,14 @@ export const Radio: React.FC<RadioProps> = ({ session }) => {
                                 {/* Icon */}
                                 <div className={`w-9 h-9 md:w-12 md:h-12 rounded-lg md:rounded-xl flex items-center justify-center shrink-0 transition-all duration-300
                                     ${isCurrent ? 'bg-emerald-500 text-white' : 'bg-[#0f172a] text-gray-500 group-hover:text-emerald-400'}`}>
-                                    {isCurrent && isPlaying ? (
+                                    {isCurrent && isPlaying && !isBuffering && !isConnecting ? (
                                         <div className="flex items-end gap-0.5 md:gap-0.5 h-2.5 md:h-4">
                                             <span className="w-0.5 md:w-0.5 bg-white rounded-full animate-[visualizer_0.6s_ease-in-out_infinite]"></span>
                                             <span className="w-0.5 md:w-0.5 bg-white rounded-full animate-[visualizer_0.8s_ease-in-out_infinite] h-1.5 md:h-2.5"></span>
                                             <span className="w-0.5 md:w-0.5 bg-white rounded-full animate-[visualizer_0.5s_ease-in-out_infinite] h-1 md:h-1.5"></span>
                                         </div>
+                                    ) : isCurrent && (isBuffering || isConnecting) ? (
+                                        <div className="w-3.5 h-3.5 md:w-4 md:h-4 border-2 border-white/40 border-t-white rounded-full animate-spin"></div>
                                     ) : (
                                         <RadioIcon size={15} className="md:w-5 md:h-5" />
                                     )}
@@ -453,8 +546,11 @@ export const Radio: React.FC<RadioProps> = ({ session }) => {
                                     <h3 className={`font-bold text-xs md:text-sm truncate ${isCurrent ? 'text-emerald-300' : 'text-gray-300 group-hover:text-white'}`}>
                                         {station.name}
                                     </h3>
-                                    {isCurrent && isPlaying && (
+                                    {isCurrent && isPlaying && !isBuffering && !isConnecting && (
                                         <span className="text-[8px] md:text-[9px] text-emerald-500 font-bold">جاري الاستماع...</span>
+                                    )}
+                                    {isCurrent && (isBuffering || isConnecting) && (
+                                        <span className="text-[8px] md:text-[9px] text-amber-400 font-bold">جاري الاتصال...</span>
                                     )}
                                 </div>
 
@@ -471,12 +567,41 @@ export const Radio: React.FC<RadioProps> = ({ session }) => {
 
             {/* ===== AUDIO ===== */}
             <audio ref={audioRef} preload="none"
-                onEnded={() => { setIsPlaying(false); isPlayingRef.current = false; }}
-                onPause={() => { setIsPlaying(false); isPlayingRef.current = false; }}
-                onPlay={() => { setIsPlaying(true); isPlayingRef.current = true; }}
+                onPlay={() => { setIsPlaying(true); isPlayingRef.current = true; setIsConnecting(false); }}
+                onPlaying={() => {
+                    setBuffering(false);
+                    setIsConnecting(false);
+                    setIsPlaying(true);
+                    isPlayingRef.current = true;
+                    if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
+                    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+                    setError(null);
+                    retryRef.current = 0;
+                }}
+                onWaiting={() => { if (!userPauseRef.current) { setBuffering(true); startStallWatch(); } }}
+                onStalled={() => { if (!userPauseRef.current) { setBuffering(true); startStallWatch(); } }}
+                onPause={() => {
+                    if (userPauseRef.current) {
+                        setIsPlaying(false);
+                        isPlayingRef.current = false;
+                        setBuffering(false);
+                        setIsConnecting(false);
+                    }
+                }}
+                onEnded={() => {
+                    setIsPlaying(false);
+                    isPlayingRef.current = false;
+                    setBuffering(false);
+                    setIsConnecting(false);
+                }}
                 onError={(e) => {
                     console.error("Audio playback error event. NetworkState:", e.currentTarget.networkState);
-                    setIsPlaying(false); isPlayingRef.current = false; setError('حدث خطأ في التشغيل');
+                    setIsPlaying(false);
+                    isPlayingRef.current = false;
+                    setIsConnecting(false);
+                    if (!userPauseRef.current && activeUrlRef.current) {
+                        attemptReconnect(activeUrlRef.current);
+                    }
                 }} />
         </div>
     );

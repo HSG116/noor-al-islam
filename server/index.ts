@@ -3,7 +3,7 @@ import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
 import { listSurahs, listReciters, getSurahAyahs } from './quranClient';
-import { searchBackgroundVideos } from './pexelsClient';
+import { searchBackgroundVideos, searchMultipleBackgrounds } from './pexelsClient';
 import { listOutros } from './outros';
 import { createJob, runGenerateJob, getJob, GENERATED_DIR, assertAllowedDownloadUrl } from './ffmpegJob';
 import {
@@ -71,6 +71,37 @@ router.get('/outros', (_req, res) => {
   res.json(listOutros().map((o) => ({ id: o.id, label: o.label })));
 });
 
+router.post('/multiple-backgrounds', async (req, res) => {
+  try {
+    const queries = req.body.queries;
+    if (!Array.isArray(queries)) return res.status(400).json({ error: 'queries array is required' });
+    const picks = await searchMultipleBackgrounds(queries);
+    res.json(picks);
+  } catch (err: any) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// ── New: proxy audio to bypass CORS ──────────────────────────────────────────
+router.get('/proxy-audio', async (req, res) => {
+  try {
+    const url = req.query.url as string;
+    if (!url) return res.status(400).json({ error: 'Missing url' });
+    
+    const response = await fetch(url);
+    if (!response.ok) return res.status(response.status).json({ error: 'Failed to fetch audio' });
+    
+    res.set('Content-Type', response.headers.get('content-type') || 'audio/mpeg');
+    res.set('Access-Control-Allow-Origin', '*');
+    
+    const buffer = await response.arrayBuffer();
+    res.send(Buffer.from(buffer));
+  } catch (err: any) {
+    console.error('[Proxy Audio Error]:', err);
+    res.status(502).json({ error: err.message });
+  }
+});
+
 // ── New: featured reciters list ──────────────────────────────────────────────
 router.get('/featured-reciters', (_req, res) => {
   res.json(FEATURED_RECITERS);
@@ -83,7 +114,9 @@ router.get('/smart-background', async (req, res) => {
     const start    = parseInt(String(req.query.start  || '1'), 10);
     const end      = parseInt(String(req.query.end    || '1'), 10);
 
-    let query = 'nature peaceful landscape serene';
+    let query = typeof req.query.query === 'string' && req.query.query.trim()
+      ? req.query.query.trim()
+      : 'nature peaceful landscape serene';
 
     if (surahNum > 0 && surahNum <= 114) {
       try {

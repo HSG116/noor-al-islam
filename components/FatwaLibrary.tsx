@@ -137,7 +137,7 @@ export const FatwaLibrary: React.FC = () => {
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 md:gap-8">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-5">
         <AnimatePresence mode="popLayout">
           {filteredFatawa.length > 0 ? (
             filteredFatawa.map((fatwa, index) => (
@@ -149,28 +149,33 @@ export const FatwaLibrary: React.FC = () => {
                 transition={{ delay: (index % 20) * 0.03 }}
                 whileHover={{ y: -3, scale: 1.005 }}
                 key={fatwa.id}
-                className={`group relative glass-panel rounded-[2rem] md:rounded-[3rem] border transition-all duration-500 ${expandedId === fatwa.id ? 'border-emerald-500/40 bg-emerald-500/5 shadow-2xl shadow-emerald-500/5' : 'border-white/5 hover:border-white/20 shadow-xl'}`}
+                className={`group relative glass-panel rounded-xl md:rounded-2xl border transition-all duration-500 overflow-hidden ${expandedId === fatwa.id ? 'border-emerald-500/50 bg-emerald-500/5 shadow-2xl shadow-emerald-500/20' : 'border-white/5 hover:border-emerald-500/30 shadow-xl hover:shadow-emerald-900/20'}`}
               >
+                <div className={`absolute inset-x-0 top-0 h-[2px] bg-gradient-to-l from-transparent to-transparent transition-all duration-500 ${expandedId === fatwa.id ? 'via-emerald-500/80' : 'via-emerald-500/0 group-hover:via-emerald-500/60'}`}></div>
+                <div className="absolute -top-14 -left-14 w-36 h-36 bg-emerald-500/0 blur-3xl rounded-full transition-all duration-700 group-hover:bg-emerald-500/10 pointer-events-none"></div>
+                <div className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-1000 bg-gradient-to-l from-transparent via-white/[0.04] to-transparent pointer-events-none"></div>
+
                 <button 
                   onClick={() => toggleExpand(fatwa.id)}
-                  className="w-full p-5 md:p-14 text-right flex items-start gap-3 md:gap-10"
+                  className="w-full p-3.5 md:p-4 text-right flex items-center gap-3 md:gap-3 relative z-10"
                 >
-                  <div className={`mt-1 p-3 md:p-6 rounded-2xl md:rounded-[2rem] transition-all duration-500 shadow-lg shrink-0 ${expandedId === fatwa.id ? 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white rotate-6 scale-110' : 'bg-white/5 text-emerald-500 group-hover:bg-emerald-500/20'}`}>
-                    <HelpCircle size={18} className="md:w-8 md:h-8" />
+                  <div className={`relative p-2.5 md:p-3 rounded-xl transition-all duration-500 shadow-lg shrink-0 overflow-hidden ${expandedId === fatwa.id ? 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white rotate-6 scale-110 shadow-emerald-500/30' : 'bg-gradient-to-br from-emerald-500/10 to-teal-500/10 text-emerald-400 group-hover:from-emerald-500 group-hover:to-teal-600 group-hover:text-white group-hover:shadow-emerald-500/25'}`}>
+                    <HelpCircle size={16} className="md:w-5 md:h-5" />
                   </div>
-                  <div className="flex-1 space-y-2 md:space-y-4">
-                    <div className="flex items-center gap-2 md:gap-3 flex-wrap">
-                      <span className="text-[8px] md:text-xs font-black text-emerald-400 bg-gradient-to-r from-emerald-500/10 to-teal-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20 uppercase">
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="inline-flex items-center gap-1 text-[8px] md:text-[9px] font-black text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20 uppercase whitespace-nowrap">
+                        <span className="w-1 h-1 rounded-full bg-emerald-400 animate-pulse"></span>
                         {fatwa.category}
                       </span>
-                      <span className="text-[9px] md:text-sm font-mono text-gray-700 font-bold">#{fatwa.id.toString().padStart(3, '0')}</span>
+                      <span className="text-[8px] md:text-[10px] font-mono text-gray-600 font-bold bg-white/[0.03] px-1.5 py-0.5 rounded-md border border-white/5">#{fatwa.id.toString().padStart(3, '0')}</span>
                     </div>
-                    <h3 className={`text-sm md:text-3xl font-black leading-tight transition-colors duration-500 ${expandedId === fatwa.id ? 'text-emerald-300' : 'text-white'}`}>
+                    <h3 className={`text-xs md:text-sm font-black leading-snug line-clamp-2 transition-colors duration-500 ${expandedId === fatwa.id ? 'text-emerald-300' : 'text-white group-hover:text-emerald-100'}`}>
                       {fatwa.question}
                     </h3>
                   </div>
-                  <div className={`mt-2 p-2 md:p-4 rounded-full bg-white/5 transition-all duration-500 shadow-lg shrink-0 ${expandedId === fatwa.id ? 'rotate-180 bg-emerald-500/20 text-emerald-400' : 'text-gray-700 group-hover:text-gray-400'}`}>
-                    <ChevronDown size={14} className="md:w-8 md:h-8" />
+                  <div className={`p-1.5 md:p-2 rounded-lg border transition-all duration-500 shrink-0 ${expandedId === fatwa.id ? 'rotate-180 bg-emerald-500/20 text-emerald-400 border-emerald-500/30' : 'border-white/5 bg-white/5 text-gray-600 group-hover:text-emerald-400 group-hover:border-emerald-500/25'}`}>
+                    <ChevronDown size={12} className="md:w-4 md:h-4" />
                   </div>
                 </button>
                 
@@ -183,26 +188,28 @@ export const FatwaLibrary: React.FC = () => {
                       transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
                       className="overflow-hidden"
                     >
-                      <div className="px-5 md:px-14 pb-8 md:pb-16 pt-0">
-                        <div className="bg-gradient-to-br from-black/40 to-black/20 rounded-[2rem] md:rounded-[3.5rem] p-6 md:p-14 border border-white/5 relative overflow-hidden shadow-inner">
-                          <div className="absolute top-0 right-0 w-2 h-full bg-gradient-to-b from-emerald-600 to-teal-600"></div>
+                      <div className="px-4 md:px-5 pb-5 md:pb-6 pt-0">
+                        <div className="bg-gradient-to-br from-black/40 to-black/20 rounded-xl md:rounded-2xl p-4 md:p-5 border border-white/5 relative overflow-hidden shadow-inner">
+                          <div className="absolute top-0 right-0 w-1.5 h-full bg-gradient-to-b from-emerald-600 to-teal-600"></div>
                           <div className="absolute -top-10 -right-10 w-40 h-40 bg-emerald-500/5 blur-[80px] rounded-full"></div>
-                          <div className="flex flex-col md:flex-row items-start gap-5 md:gap-14">
-                            <div className="hidden md:flex p-6 md:p-8 bg-gradient-to-br from-emerald-500/10 to-teal-500/10 rounded-[2.5rem] text-emerald-400 shrink-0 shadow-2xl border border-emerald-500/20">
-                              <Gavel size={36} />
+                          <div className="flex flex-col md:flex-row items-start gap-4 md:gap-4">
+                            <div className="hidden md:flex p-3 bg-gradient-to-br from-emerald-500/10 to-teal-500/10 rounded-xl text-emerald-400 shrink-0 shadow-2xl border border-emerald-500/20">
+                              <Gavel size={20} />
                             </div>
-                            <div className="space-y-5 md:space-y-10 flex-1 relative z-10">
-                              <div className="flex items-center gap-3 text-emerald-500/60 md:hidden">
-                                <BookOpen size={16} />
-                                <span className="text-[10px] font-black uppercase">الجواب الشرعي المعتمد</span>
+                            <div className="space-y-3 md:space-y-3 flex-1 relative z-10">
+                              <div className="flex items-center gap-2">
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] md:text-[10px] font-black uppercase">
+                                  <BookOpen size={10} className="md:w-3 md:h-3" />
+                                  الجواب الشرعي المعتمد
+                                </span>
                               </div>
-                              <div className="relative pr-4 md:pr-8">
+                              <div className="relative pr-4 md:pr-6">
                                 <Quote size={20} className="absolute top-0 right-0 text-emerald-500/10" />
-                                <p className="text-gray-200 leading-relaxed text-xs md:text-2xl font-medium font-sans pt-4">
+                                <p className="text-gray-200 leading-relaxed text-xs md:text-sm font-medium font-sans pt-3">
                                   {fatwa.answer}
                                 </p>
                               </div>
-                              <div className="pt-5 md:pt-10 flex flex-wrap items-center gap-3 md:gap-4 border-t border-white/5">
+                              <div className="pt-3 md:pt-4 flex flex-wrap items-center gap-3 md:gap-3 border-t border-white/5">
                                  <motion.button 
                                    whileHover={{ scale: 1.05 }}
                                    whileTap={{ scale: 0.95 }}
@@ -210,17 +217,17 @@ export const FatwaLibrary: React.FC = () => {
                                      e.stopPropagation();
                                      handleCopy(fatwa);
                                    }}
-                                   className={`flex items-center gap-2 px-5 py-2.5 md:px-8 md:py-4 rounded-xl md:rounded-2xl transition-all duration-500 text-[10px] md:text-lg font-black shadow-lg ${copiedId === fatwa.id ? 'bg-emerald-500 text-white' : 'bg-gradient-to-r from-emerald-500/10 to-teal-500/10 text-emerald-400 hover:from-emerald-500 hover:to-teal-500 hover:text-white'}`}
+                                   className={`flex items-center gap-2 px-4 py-2 md:px-4 md:py-2 rounded-lg transition-all duration-500 text-[10px] md:text-xs font-black shadow-lg ${copiedId === fatwa.id ? 'bg-emerald-500 text-white' : 'bg-gradient-to-r from-emerald-500/10 to-teal-500/10 text-emerald-400 hover:from-emerald-500 hover:to-teal-500 hover:text-white'}`}
                                  >
-                                   {copiedId === fatwa.id ? <Check size={16} className="md:w-5 md:h-5" /> : <Copy size={16} className="md:w-5 md:h-5" />}
+                                   {copiedId === fatwa.id ? <Check size={14} className="md:w-4 md:h-4" /> : <Copy size={14} className="md:w-4 md:h-4" />}
                                    {copiedId === fatwa.id ? 'تم النسخ' : 'نسخ الفتوى'}
                                  </motion.button>
                                  <motion.button 
                                    whileHover={{ scale: 1.05 }}
                                    whileTap={{ scale: 0.95 }}
-                                   className="flex items-center gap-2 px-5 py-2.5 md:px-8 md:py-4 rounded-xl md:rounded-2xl bg-white/5 text-gray-500 hover:bg-white/10 hover:text-white transition-all duration-500 text-[10px] md:text-lg font-black shadow-lg"
+                                   className="flex items-center gap-2 px-4 py-2 md:px-4 md:py-2 rounded-lg bg-white/5 text-gray-500 hover:bg-white/10 hover:text-white transition-all duration-500 text-[10px] md:text-xs font-black shadow-lg"
                                  >
-                                   <Share2 size={16} className="md:w-5 md:h-5" />
+                                   <Share2 size={14} className="md:w-4 md:h-4" />
                                    مشاركة
                                  </motion.button>
                               </div>

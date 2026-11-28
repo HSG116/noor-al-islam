@@ -1,7 +1,7 @@
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Search, Book, Share2, Copy, Loader2, Library, ChevronLeft, Check, Filter, BookOpen, Globe, Languages, Sparkles, Star, Award, Scroll, Quote } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 
 const API_KEY = '$2y$10$Zb4gkUNhrmM0FYINPze6eslRXArEQA9j4sCNxTuPEtonHuLqhPu';
 const BASE_URL = 'https://hadithapi.com/api';
@@ -72,8 +72,16 @@ export const HadithLibrary: React.FC = () => {
     const [copiedId, setCopiedId] = useState<number | null>(null);
     const [showEnglish, setShowEnglish] = useState(false);
     const [expandedHadith, setExpandedHadith] = useState<number | null>(null);
+    const [isSearching, setIsSearching] = useState(false);
+    const [allHadiths, setAllHadiths] = useState<HadithData[]>([]);
+    const [allLoaded, setAllLoaded] = useState(false);
+    const [loadProgress, setLoadProgress] = useState(0);
 
     const observer = useRef<IntersectionObserver | null>(null);
+    const loadedPagesRef = useRef<Set<number>>(new Set());
+    const loadTokenRef = useRef(0);
+    const loadingAllRef = useRef(false);
+    const normalizedCacheRef = useRef<Map<number, { body: string; heading: string; number: string }>>(new Map());
 
     useEffect(() => {
         const fetchBooks = async () => {
@@ -115,49 +123,7 @@ export const HadithLibrary: React.FC = () => {
         }
     };
 
-    const handleBookSelect = (book: BookData) => {
-        setSelectedBook(book);
-        setSearchQuery('');
-        setHadiths([]);
-        setCurrentPage(1);
-        fetchHadiths(book.bookSlug, 1);
-    };
-
-    const handleBack = () => {
-        setSelectedBook(null);
-        setHadiths([]);
-        setSearchQuery('');
-    };
-
-    const lastHadithElementRef = useCallback((node: HTMLDivElement) => {
-        if (loadingHadiths || loadingMore) return;
-        if (observer.current) observer.current.disconnect();
-        observer.current = new IntersectionObserver(entries => {
-            if (entries[0].isIntersecting && currentPage < lastPage && selectedBook) {
-                fetchHadiths(selectedBook.bookSlug, currentPage + 1, true);
-            }
-        });
-        if (node) observer.current.observe(node);
-    }, [loadingHadiths, loadingMore, currentPage, lastPage, selectedBook]);
-
-    const handleCopy = (text: string, id: number) => {
-        const bookName = selectedBook ? (BOOK_NAMES_AR[selectedBook.bookSlug] || selectedBook.bookName) : 'الحديث';
-        const fullText = `${text}\n\n[${bookName} - حديث رقم ${id}]`;
-        navigator.clipboard.writeText(fullText);
-        setCopiedId(id);
-        setTimeout(() => setCopiedId(null), 2000);
-    };
-
-    const handleShare = async (text: string, id: number) => {
-        const bookName = selectedBook ? (BOOK_NAMES_AR[selectedBook.bookSlug] || selectedBook.bookName) : 'الحديث';
-        const fullText = `${text}\n\n[${bookName} - حديث رقم ${id}]\nعبر تطبيق نور الإسلام`;
-        if (navigator.share) {
-            try { await navigator.share({ title: 'حديث نبوي', text: fullText }); } catch (err) { console.error(err); }
-        } else {
-            handleCopy(text, id);
-        }
-    };
-
+    // Word-based search helpers (normalized, whole-word matching)
     const normalizeArabic = (text: string) => {
         if (!text) return '';
         let clean = text.replace(/<[^>]*>?/gm, '');
@@ -169,10 +135,183 @@ export const HadithLibrary: React.FC = () => {
         return clean.toLowerCase();
     };
 
+    const buildSearchIndex = (hadith: HadithData) => {
+        return {
+            body: normalizeArabic(hadith.hadithArabic),
+            heading: normalizeArabic(hadith.headingArabic),
+            number: normalizeArabic(hadith.hadithNumber),
+            narrator: hadith.englishNarrator ? hadith.englishNarrator.toLowerCase() : ''
+        };
+    };
+
+    // Query words must appear inside single words of the text (not scattered across letters)
+    const matchesWordQuery = (index: { body: string; heading: string; number: string; narrator: string }, query: string) => {
+        const qWords = normalizeArabic(query).split(/\s+/).filter(Boolean);
+        if (qWords.length === 0) return true;
+        const searchable = `${index.body} ${index.heading} ${index.number} ${index.narrator}`.split(/\s+/);
+        return qWords.every(qw => searchable.some(w => w.includes(qw)));
+    };
+
+    // Background loader: progressively fetches ALL pages of the selected book (resumes if called again)
+    const loadFullBook = async (bookSlug: string, lastPage: number) => {
+        const token = loadTokenRef.current;
+        if (loadingAllRef.current) return; // already running
+        loadingAllRef.current = true;
+        try {
+            if (lastPage <= 1) {
+                setAllLoaded(true);
+                setLoadProgress(100);
+                return;
+            }
+
+            const pending: number[] = [];
+            for (let p = 1; p <= lastPage; p++) {
+                if (!loadedPagesRef.current.has(p)) pending.push(p);
+            }
+            if (pending.length === 0) {
+                setAllLoaded(true);
+                setLoadProgress(100);
+                return;
+            }
+
+            const BATCH = 5;
+            for (let i = 0; i < pending.length && loadTokenRef.current === token; i += BATCH) {
+                const batch = pending.slice(i, i + BATCH);
+                const results = await Promise.all(
+                    batch.map(async page => {
+                        try {
+                            const res = await fetch(`${BASE_URL}/hadiths?apiKey=${API_KEY}&book=${bookSlug}&page=${page}`);
+                            const data: ApiResponse<HadithData> = await res.json();
+                            if (data.status === 200 && data.hadiths) {
+                                return { page, hadiths: data.hadiths.data };
+                            }
+                            return { page, hadiths: [] as HadithData[] };
+                        } catch (err) {
+                            console.error("Failed to load full book page:", page, err);
+                            return { page, hadiths: [] as HadithData[] };
+                        }
+                    })
+                );
+
+                if (loadTokenRef.current !== token) return;
+
+                const knownIds = new Set(allHadiths.map(h => h.id));
+                const newHadiths: HadithData[] = [];
+                results.forEach(({ page, hadiths: pageHadiths }) => {
+                    if (!loadedPagesRef.current.has(page)) {
+                        loadedPagesRef.current.add(page);
+                        pageHadiths.forEach(h => {
+                            if (!knownIds.has(h.id)) {
+                                knownIds.add(h.id);
+                                newHadiths.push(h);
+                            }
+                        });
+                    }
+                });
+                if (newHadiths.length > 0) {
+                    setAllHadiths(prev => [...prev, ...newHadiths]);
+                    newHadiths.forEach(h => {
+                        if (!normalizedCacheRef.current.has(h.id)) {
+                            normalizedCacheRef.current.set(h.id, buildSearchIndex(h));
+                        }
+                    });
+                }
+                setLoadProgress(Math.round(loadedPagesRef.current.size / lastPage * 100));
+                // Small pause between batches to be gentle on the API
+                await new Promise(r => setTimeout(r, 60));
+            }
+
+            if (loadTokenRef.current === token) {
+                setAllLoaded(true);
+                setLoadProgress(100);
+            }
+        } finally {
+            loadingAllRef.current = false;
+        }
+    };
+
+    const clearSearch = () => {
+        setSearchQuery('');
+        setIsSearching(false);
+    };
+
+    // Activate/deactivate search mode as the user types, and start loading the whole book
+    useEffect(() => {
+        const searching = searchQuery.trim().length > 0;
+        setIsSearching(searching);
+        if (searching && selectedBook && !allLoaded) {
+            const estPages = Math.max(1, Math.ceil((parseInt(selectedBook.hadiths_count) || 1) / 25));
+            loadFullBook(selectedBook.bookSlug, estPages);
+        }
+    }, [searchQuery]);
+
+    const handleBookSelect = (book: BookData) => {
+        setSelectedBook(book);
+        clearSearch();
+        setHadiths([]);
+        setCurrentPage(1);
+        loadTokenRef.current++; // cancel any running loader
+        loadedPagesRef.current = new Set();
+        normalizedCacheRef.current = new Map();
+        setAllHadiths([]);
+        setAllLoaded(false);
+        setLoadProgress(0);
+        fetchHadiths(book.bookSlug, 1);
+    };
+
+    const handleBack = () => {
+        loadTokenRef.current++; // cancel any running full-book loader
+        setSelectedBook(null);
+        setHadiths([]);
+        setAllHadiths([]);
+        setAllLoaded(false);
+        setLoadProgress(0);
+        clearSearch();
+    };
+
+    const lastHadithElementRef = useCallback((node: HTMLDivElement) => {
+        if (loadingHadiths || loadingMore || isSearching) return;
+        if (observer.current) observer.current.disconnect();
+        observer.current = new IntersectionObserver(entries => {
+            if (entries[0].isIntersecting && currentPage < lastPage && selectedBook) {
+                fetchHadiths(selectedBook.bookSlug, currentPage + 1, true);
+            }
+        });
+        if (node) observer.current.observe(node);
+    }, [loadingHadiths, loadingMore, currentPage, lastPage, selectedBook, isSearching]);
+
+    const handleCopy = (text: string, id: number, bookSlug?: string) => {
+        const bookName = isSearching && bookSlug
+            ? (BOOK_NAMES_AR[bookSlug] || bookSlug)
+            : (selectedBook ? (BOOK_NAMES_AR[selectedBook.bookSlug] || selectedBook.bookName) : 'الحديث');
+        const fullText = `${text}\n\n[${bookName} - حديث رقم ${id}]`;
+        navigator.clipboard.writeText(fullText);
+        setCopiedId(id);
+        setTimeout(() => setCopiedId(null), 2000);
+    };
+
+    const handleShare = async (text: string, id: number, bookSlug?: string) => {
+        const bookName = isSearching && bookSlug
+            ? (BOOK_NAMES_AR[bookSlug] || bookSlug)
+            : (selectedBook ? (BOOK_NAMES_AR[selectedBook.bookSlug] || selectedBook.bookName) : 'الحديث');
+        const fullText = `${text}\n\n[${bookName} - حديث رقم ${id}]\nعبر تطبيق نور الإسلام`;
+        if (navigator.share) {
+            try { await navigator.share({ title: 'حديث نبوي', text: fullText }); } catch (err) { console.error(err); }
+        } else {
+            handleCopy(text, id, bookSlug);
+        }
+    };
+
     const processHadiths = (list: HadithData[]) => {
         let lastHeadingArabic = '';
         let lastHeadingEnglish = '';
+        let lastBookSlug = '';
         return list.map(item => {
+            if (item.bookSlug !== lastBookSlug) {
+                lastBookSlug = item.bookSlug;
+                lastHeadingArabic = '';
+                lastHeadingEnglish = '';
+            }
             if (item.headingArabic && item.headingArabic.trim().length > 0) {
                 lastHeadingArabic = item.headingArabic;
                 lastHeadingEnglish = item.headingEnglish || '';
@@ -183,16 +322,18 @@ export const HadithLibrary: React.FC = () => {
         });
     };
 
-    const processedHadiths = processHadiths(hadiths);
-    const displayHadiths = processedHadiths.filter(h => {
-        const q = normalizeArabic(searchQuery);
-        return (
-            normalizeArabic(h.hadithArabic).includes(q) || 
-            (h.headingArabic && normalizeArabic(h.headingArabic).includes(q)) ||
-            (h.hadithNumber && h.hadithNumber.includes(q)) ||
-            (h.englishNarrator && h.englishNarrator.toLowerCase().includes(searchQuery.toLowerCase()))
-        );
-    });
+    const processedHadiths = useMemo(() => processHadiths(hadiths), [hadiths]);
+    const displayHadiths = processedHadiths;
+
+    const searchResults = useMemo(() => {
+        if (!searchQuery.trim()) return [];
+        return allHadiths.filter(h => {
+            const idx = normalizedCacheRef.current.get(h.id) || buildSearchIndex(h);
+            return matchesWordQuery(idx, searchQuery);
+        });
+    }, [allHadiths, searchQuery]);
+
+    const processedSearch = useMemo(() => processHadiths(searchResults), [searchResults]);
 
     const getStatusColor = (status: string) => {
         if (!status) return 'bg-gray-800/50 text-gray-500 border-white/5';
@@ -201,6 +342,117 @@ export const HadithLibrary: React.FC = () => {
         if (status.toLowerCase().includes('daif')) return 'bg-orange-500/10 text-orange-400 border-orange-500/10';
         if (status.toLowerCase().includes('mawdu')) return 'bg-red-500/10 text-red-400 border-red-500/10';
         return 'bg-gray-800/50 text-gray-500 border-white/5';
+    };
+
+    const renderHadithItem = (hadith: HadithData, index: number, animated: boolean, isLast: boolean) => {
+        const isExpanded = expandedHadith === hadith.id;
+        const gradeColor = getStatusColor(hadith.status);
+        const ref = isLast ? lastHadithElementRef : null;
+        const baseClass = "group glass-panel border border-white/5 hover:border-emerald-500/20 rounded-2xl md:rounded-[2.5rem] p-5 md:p-10 transition-all duration-500 relative overflow-hidden shadow-xl";
+
+        const inner = (
+            <>
+                <div className="absolute top-0 right-0 w-1.5 h-full bg-gradient-to-b from-emerald-500 to-teal-500 opacity-0 group-hover:opacity-100 transition-opacity duration-500"></div>
+
+                <div className="flex items-center justify-between mb-4 md:mb-6">
+                    <div className="flex items-center gap-2 md:gap-3 flex-wrap">
+                        <span className="bg-gradient-to-r from-emerald-500/10 to-teal-500/10 text-emerald-400 px-3 py-1 rounded-lg text-[10px] md:text-sm font-black border border-emerald-500/10 shadow-sm">
+                            #{hadith.hadithNumber}
+                        </span>
+                        {hadith.status && (
+                            <span className={`px-3 py-1 rounded-lg text-[10px] md:text-sm font-black border ${gradeColor}`}>
+                                {hadith.status}
+                            </span>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <Quote size={14} className="text-emerald-500/20" />
+                        <span className="text-[9px] font-mono text-gray-700 font-bold">ID: {hadith.id}</span>
+                    </div>
+                </div>
+
+                {hadith.headingArabic && (
+                    <div className="mb-4 md:mb-6 p-4 md:p-6 bg-gradient-to-l from-emerald-500/5 to-transparent rounded-xl md:rounded-2xl border-r-4 border-emerald-500/30 text-center relative overflow-hidden">
+                        <div className="absolute inset-0 bg-emerald-500/5 blur-3xl"></div>
+                        <p className="text-emerald-400 font-black text-xs md:text-xl leading-relaxed relative z-10">
+                            {hadith.headingArabic}
+                        </p>
+                        {showEnglish && hadith.headingEnglish && (
+                            <p className="text-gray-500 text-[10px] md:text-base mt-2 pt-2 border-t border-white/5 border-dashed font-sans ltr relative z-10">
+                                {hadith.headingEnglish}
+                            </p>
+                        )}
+                    </div>
+                )}
+
+                <div onClick={() => setExpandedHadith(isExpanded ? null : hadith.id)} className="cursor-pointer">
+                    <div className={`space-y-4 md:space-y-6 transition-all duration-500 ${!isExpanded ? 'max-h-[200px] md:max-h-[280px] overflow-hidden relative' : ''}`}>
+                        {!isExpanded && (
+                            <div className="absolute bottom-0 inset-x-0 h-20 bg-gradient-to-t from-[#0f172a] to-transparent z-10 pointer-events-none"></div>
+                        )}
+                        <p className="text-base md:text-3xl text-white font-amiri leading-[2.2] md:leading-[2] text-justify selection:bg-emerald-500/30 dir-rtl font-medium">
+                            {hadith.hadithArabic.replace(/<[^>]*>?/gm, '')}
+                        </p>
+
+                        {showEnglish && (
+                            <div className="pt-4 md:pt-8 border-t border-white/5 ltr text-left bg-black/20 px-5 md:px-10 pb-3 md:pb-6 mt-3 rounded-2xl">
+                                {hadith.englishNarrator && (
+                                    <p className="text-[10px] md:text-sm text-emerald-500 font-black mb-2 md:mb-4 uppercase tracking-widest">
+                                        Narrated {hadith.englishNarrator}:
+                                    </p>
+                                )}
+                                <p className="text-xs md:text-xl text-gray-400 leading-relaxed font-sans font-medium">
+                                    {hadith.hadithEnglish.replace(/<[^>]*>?/gm, '')}
+                                </p>
+                            </div>
+                        )}
+                    </div>
+                </div>
+
+                <div className="flex gap-2 md:gap-3 justify-end mt-4 md:mt-6 pt-4 md:pt-6 border-t border-white/5">
+                    <button
+                        onClick={(e) => { e.stopPropagation(); handleCopy(hadith.hadithArabic, hadith.id, hadith.bookSlug); }}
+                        className={`flex items-center gap-2 px-4 py-2 md:px-6 md:py-3 rounded-xl md:rounded-2xl text-[10px] md:text-base font-black transition-all duration-500 shadow-lg ${copiedId === hadith.id ? 'bg-emerald-500 text-white' : 'bg-white/5 text-gray-400 hover:bg-emerald-500 hover:text-white'}`}
+                    >
+                        {copiedId === hadith.id ? <Check size={14} className="md:w-5 md:h-5" /> : <Copy size={14} className="md:w-5 md:h-5" />}
+                        {copiedId === hadith.id ? 'تم النسخ' : 'نسخ الحديث'}
+                    </button>
+                    <button
+                        onClick={(e) => { e.stopPropagation(); handleShare(hadith.hadithArabic, hadith.id, hadith.bookSlug); }}
+                        className="p-2 md:p-3 rounded-xl md:rounded-2xl bg-white/5 text-gray-400 hover:text-emerald-400 hover:bg-emerald-500/10 transition-all duration-500 shadow-lg"
+                    >
+                        <Share2 size={16} className="md:w-5 md:h-5" />
+                    </button>
+                    <button
+                        onClick={(e) => { e.stopPropagation(); setExpandedHadith(isExpanded ? null : hadith.id); }}
+                        className={`p-2 md:p-3 rounded-xl md:rounded-2xl transition-all duration-500 shadow-lg ${isExpanded ? 'bg-emerald-500/20 text-emerald-400' : 'bg-white/5 text-gray-400 hover:text-white hover:bg-white/10'}`}
+                    >
+                        <span className="text-[10px] md:text-sm font-black">{isExpanded ? 'إخفاء' : 'عرض الكل'}</span>
+                    </button>
+                </div>
+            </>
+        );
+
+        if (animated) {
+            return (
+                <motion.div
+                    layout
+                    initial={{ opacity: 0, y: 20 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.3 }}
+                    key={hadith.id}
+                    ref={ref}
+                    className={baseClass}
+                >
+                    {inner}
+                </motion.div>
+            );
+        }
+        return (
+            <div key={hadith.id} ref={ref} className={baseClass}>
+                {inner}
+            </div>
+        );
     };
 
     if (!selectedBook) {
@@ -360,7 +612,7 @@ export const HadithLibrary: React.FC = () => {
                     <Search className="absolute right-4 top-1/2 -translate-y-1/2 text-emerald-500/30 group-focus-within:text-emerald-400 transition-all duration-300" size={18} />
                     <input
                         type="text"
-                        placeholder="ابحث في متن الحديث أو العنوان..."
+                        placeholder="ابحث بكلمة في كامل الكتاب (مثال: صبر، رحمة، الصلاة)..."
                         className="w-full bg-black/40 border border-white/5 rounded-2xl md:rounded-3xl py-3 md:py-5 pr-12 pl-4 text-white text-xs md:text-lg font-bold focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all duration-500 text-right shadow-inner"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
@@ -369,7 +621,46 @@ export const HadithLibrary: React.FC = () => {
             </motion.div>
 
             <div className="space-y-4 md:space-y-6">
-                {loadingHadiths ? (
+                {isSearching ? (
+                    processedSearch.length === 0 ? (
+                        <div className="py-20 text-center glass-panel rounded-3xl border border-white/5 border-dashed">
+                            <div className="inline-flex p-8 bg-white/5 rounded-full text-gray-700 mb-6 shadow-inner">
+                                <Filter size={48} />
+                            </div>
+                            {!allLoaded ? (
+                                <>
+                                    <p className="text-emerald-500/60 font-black text-xs md:text-lg uppercase animate-pulse mb-3">جاري تحميل كامل الكتاب للبحث ({loadProgress}%)...</p>
+                                    <div className="flex justify-center">
+                                        <Loader2 className="animate-spin text-emerald-500" size={32} />
+                                    </div>
+                                </>
+                            ) : (
+                                <>
+                                    <p className="text-gray-500 font-black text-sm md:text-xl">لا توجد نتائج مطابقة لبحثك</p>
+                                    <p className="text-gray-700 text-xs md:text-sm mt-2 font-bold">جرب كلمات أخرى أو تحقق من الإملاء</p>
+                                </>
+                            )}
+                        </div>
+                    ) : (
+                        <>
+                            <div className="flex items-center justify-between text-[9px] md:text-xs font-black text-emerald-400/70 uppercase px-1">
+                                <div className="flex items-center gap-2">
+                                    <Sparkles size={12} className="text-emerald-500/60" />
+                                    <span>نتائج البحث: {searchResults.length} حديث</span>
+                                </div>
+                                {!allLoaded && (
+                                    <span className="text-amber-400/80 flex items-center gap-1.5">
+                                        <Loader2 size={11} className="animate-spin" />
+                                        جاري البحث في بقية الكتاب ({loadProgress}%)
+                                    </span>
+                                )}
+                            </div>
+                            <div className="space-y-4 md:space-y-6">
+                                {processedSearch.map((hadith, index) => renderHadithItem(hadith, index, false, index === processedSearch.length - 1))}
+                            </div>
+                        </>
+                    )
+                ) : loadingHadiths ? (
                     <div className="py-20 text-center space-y-6">
                         <div className="relative w-20 h-20 mx-auto">
                             <Loader2 className="animate-spin text-emerald-500 mx-auto" size={48} />
@@ -377,122 +668,17 @@ export const HadithLibrary: React.FC = () => {
                         <p className="text-emerald-500/60 font-black text-xs md:text-lg uppercase animate-pulse">جاري تحميل الأحاديث...</p>
                     </div>
                 ) : displayHadiths.length === 0 ? (
-                    <motion.div 
-                        initial={{ opacity: 0, scale: 0.95 }}
-                        animate={{ opacity: 1, scale: 1 }}
-                        className="py-20 text-center glass-panel rounded-3xl border border-white/5 border-dashed"
-                    >
+                    <div className="py-20 text-center glass-panel rounded-3xl border border-white/5 border-dashed">
                         <div className="inline-flex p-8 bg-white/5 rounded-full text-gray-700 mb-6 shadow-inner">
                             <Filter size={48} />
                         </div>
                         <p className="text-gray-500 font-black text-sm md:text-xl">لا توجد نتائج مطابقة لبحثك</p>
                         <p className="text-gray-700 text-xs md:text-sm mt-2 font-bold">جرب كلمات بحث أخرى</p>
-                    </motion.div>
+                    </div>
                 ) : (
-                    <AnimatePresence mode="popLayout">
-                        {displayHadiths.map((hadith, index) => {
-                            const isLastElement = index === displayHadiths.length - 1;
-                            const isExpanded = expandedHadith === hadith.id;
-                            const gradeColor = getStatusColor(hadith.status);
-                            return (
-                                <motion.div 
-                                    layout
-                                    initial={{ opacity: 0, y: 20 }}
-                                    animate={{ opacity: 1, y: 0 }}
-                                    transition={{ delay: (index % 10) * 0.04 }}
-                                    key={hadith.id} 
-                                    ref={isLastElement ? lastHadithElementRef : null}
-                                    className="group glass-panel border border-white/5 hover:border-emerald-500/20 rounded-2xl md:rounded-[2.5rem] p-5 md:p-10 transition-all duration-500 relative overflow-hidden shadow-xl"
-                                >
-                                    <div className="absolute top-0 right-0 w-1.5 h-full bg-gradient-to-b from-emerald-500 to-teal-500 opacity-0 group-hover:opacity-100 transition-opacity duration-500"></div>
-                                    
-                                    <div className="flex items-center justify-between mb-4 md:mb-6">
-                                        <div className="flex items-center gap-2 md:gap-3 flex-wrap">
-                                            <span className="bg-gradient-to-r from-emerald-500/10 to-teal-500/10 text-emerald-400 px-3 py-1 rounded-lg text-[10px] md:text-sm font-black border border-emerald-500/10 shadow-sm">
-                                                #{hadith.hadithNumber}
-                                            </span>
-                                            {hadith.status && (
-                                                <span className={`px-3 py-1 rounded-lg text-[10px] md:text-sm font-black border ${gradeColor}`}>
-                                                    {hadith.status}
-                                                </span>
-                                            )}
-                                        </div>
-                                        <div className="flex items-center gap-2">
-                                            <Quote size={14} className="text-emerald-500/20" />
-                                            <span className="text-[9px] font-mono text-gray-700 font-bold">ID: {hadith.id}</span>
-                                        </div>
-                                    </div>
-
-                                    {hadith.headingArabic && (
-                                        <div className="mb-4 md:mb-6 p-4 md:p-6 bg-gradient-to-l from-emerald-500/5 to-transparent rounded-xl md:rounded-2xl border-r-4 border-emerald-500/30 text-center relative overflow-hidden">
-                                            <div className="absolute inset-0 bg-emerald-500/5 blur-3xl"></div>
-                                            <p className="text-emerald-400 font-black text-xs md:text-xl leading-relaxed relative z-10">
-                                                {hadith.headingArabic}
-                                            </p>
-                                            {showEnglish && hadith.headingEnglish && (
-                                                <p className="text-gray-500 text-[10px] md:text-base mt-2 pt-2 border-t border-white/5 border-dashed font-sans ltr relative z-10">
-                                                    {hadith.headingEnglish}
-                                                </p>
-                                            )}
-                                        </div>
-                                    )}
-
-                                    <div 
-                                        onClick={() => setExpandedHadith(isExpanded ? null : hadith.id)}
-                                        className="cursor-pointer"
-                                    >
-                                        <div className={`space-y-4 md:space-y-6 transition-all duration-500 ${!isExpanded ? 'max-h-[200px] md:max-h-[280px] overflow-hidden relative' : ''}`}>
-                                            {!isExpanded && (
-                                                <div className="absolute bottom-0 inset-x-0 h-20 bg-gradient-to-t from-[#0f172a] to-transparent z-10 pointer-events-none"></div>
-                                            )}
-                                            <p className="text-base md:text-3xl text-white font-amiri leading-[2.2] md:leading-[2] text-justify selection:bg-emerald-500/30 dir-rtl font-medium">
-                                                {hadith.hadithArabic.replace(/<[^>]*>?/gm, '')}
-                                            </p>
-
-                                            {showEnglish && (
-                                                <motion.div 
-                                                    initial={{ opacity: 0 }}
-                                                    animate={{ opacity: 1 }}
-                                                    className="pt-4 md:pt-8 border-t border-white/5 ltr text-left bg-black/20 -mx-5 md:-mx-10 px-5 md:px-10 pb-3 md:pb-6 mt-3 rounded-2xl"
-                                                >
-                                                    {hadith.englishNarrator && (
-                                                        <p className="text-[10px] md:text-sm text-emerald-500 font-black mb-2 md:mb-4 uppercase tracking-widest">
-                                                            Narrated {hadith.englishNarrator}:
-                                                        </p>
-                                                    )}
-                                                    <p className="text-xs md:text-xl text-gray-400 leading-relaxed font-sans font-medium">
-                                                        {hadith.hadithEnglish.replace(/<[^>]*>?/gm, '')}
-                                                    </p>
-                                                </motion.div>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    <div className="flex gap-2 md:gap-3 justify-end mt-4 md:mt-6 pt-4 md:pt-6 border-t border-white/5">
-                                        <button 
-                                            onClick={(e) => { e.stopPropagation(); handleCopy(hadith.hadithArabic, hadith.id); }}
-                                            className={`flex items-center gap-2 px-4 py-2 md:px-6 md:py-3 rounded-xl md:rounded-2xl text-[10px] md:text-base font-black transition-all duration-500 shadow-lg ${copiedId === hadith.id ? 'bg-emerald-500 text-white' : 'bg-white/5 text-gray-400 hover:bg-emerald-500 hover:text-white'}`}
-                                        >
-                                            {copiedId === hadith.id ? <Check size={14} className="md:w-5 md:h-5" /> : <Copy size={14} className="md:w-5 md:h-5" />}
-                                            {copiedId === hadith.id ? 'تم النسخ' : 'نسخ الحديث'}
-                                        </button>
-                                        <button 
-                                            onClick={(e) => { e.stopPropagation(); handleShare(hadith.hadithArabic, hadith.id); }}
-                                            className="p-2 md:p-3 rounded-xl md:rounded-2xl bg-white/5 text-gray-400 hover:text-emerald-400 hover:bg-emerald-500/10 transition-all duration-500 shadow-lg"
-                                        >
-                                            <Share2 size={16} className="md:w-5 md:h-5" />
-                                        </button>
-                                        <button 
-                                            onClick={(e) => { e.stopPropagation(); setExpandedHadith(isExpanded ? null : hadith.id); }}
-                                            className={`p-2 md:p-3 rounded-xl md:rounded-2xl transition-all duration-500 shadow-lg ${isExpanded ? 'bg-emerald-500/20 text-emerald-400' : 'bg-white/5 text-gray-400 hover:text-white hover:bg-white/10'}`}
-                                        >
-                                            <span className="text-[10px] md:text-sm font-black">{isExpanded ? 'إخفاء' : 'عرض الكل'}</span>
-                                        </button>
-                                    </div>
-                                </motion.div>
-                            );
-                        })}
-                    </AnimatePresence>
+                    <div className="space-y-4 md:space-y-6">
+                        {displayHadiths.map((hadith, index) => renderHadithItem(hadith, index, true, index === displayHadiths.length - 1))}
+                    </div>
                 )}
 
                 {loadingMore && (

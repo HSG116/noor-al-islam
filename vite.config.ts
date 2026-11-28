@@ -13,6 +13,11 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '/api/reels': 'http://localhost:8787',
         '/reels-media': 'http://localhost:8787',
+        '/audio-proxy': {
+          target: 'https://cdn.islamic.network/quran/audio',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/audio-proxy/, '')
+        }
       },
     },
     plugins: [react()],

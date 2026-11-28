@@ -1,12 +1,12 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect } from 'react';
 
 export interface JobStatusData {
-  status: 'processing' | 'done' | 'error';
+  status: 'queued' | 'fetching' | 'rendering' | 'processing' | 'done' | 'error';
   progress?: number;
   message?: string;
   error?: string;
   outputs?: any[];
-  caption?: string;
+  caption?: { title: string; description: string; hashtags: string };
   ready?: boolean;
 }
 
@@ -17,13 +17,18 @@ interface ReelsJobContextProps {
   genError: string | null;
   setJobId: (id: string | null) => void;
   clearJob: () => void;
+  startClientJob: () => void;
+  updateClientProgress: (progress: number, message: string) => void;
+  finishClientJob: (blobUrl: string, caption?: any) => void;
+  setClientError: (error: string) => void;
 }
 
 const ReelsJobContext = createContext<ReelsJobContextProps | undefined>(undefined);
 
-export const ReelsJobProvider = ({ children }: { children: ReactNode }) => {
+export const ReelsJobProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [jobId, setJobIdState] = useState<string | null>(() => {
-    return localStorage.getItem('active_reels_job_id');
+    const saved = localStorage.getItem('active_reels_job_id');
+    return saved && saved !== 'client-job' ? saved : null;
   });
   const [jobStatus, setJobStatus] = useState<JobStatusData | null>(null);
   const [resultUrl, setResultUrl] = useState<string | null>(null);
@@ -33,11 +38,11 @@ export const ReelsJobProvider = ({ children }: { children: ReactNode }) => {
     setJobIdState(id);
     if (id) {
       localStorage.setItem('active_reels_job_id', id);
+      setJobStatus({ status: 'queued', progress: 2, message: 'جاري بدء المعالجة...' });
     } else {
       localStorage.removeItem('active_reels_job_id');
+      setJobStatus(null);
     }
-    // Reset previous states when setting a new job
-    setJobStatus(null);
     setResultUrl(null);
     setGenError(null);
   };
@@ -46,56 +51,84 @@ export const ReelsJobProvider = ({ children }: { children: ReactNode }) => {
     setJobId(null);
   };
 
-  // Poll the job status when jobId is present
+  // Poll backend /api/reels/status/:jobId whenever we have a real server jobId
   useEffect(() => {
-    if (!jobId) return;
+    if (!jobId || jobId === 'client-job') return;
 
-    let isPolling = true;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     const poll = async () => {
       try {
         const res = await fetch(`/api/reels/status/${jobId}`);
-        if (!res.ok) {
-          if (res.status === 404) {
-            // Job might have been cleaned up on the server
-            if (isPolling) {
-              setGenError('انتهت صلاحية المهمة أو لم يتم العثور عليها.');
-              localStorage.removeItem('active_reels_job_id');
-            }
-          }
+        if (res.status === 404) {
+          if (!cancelled) clearJob();
           return;
         }
-        
-        const d: JobStatusData = await res.json();
-        if (!isPolling) return;
-        
-        setJobStatus(d);
-        
-        if (d.status === 'done') {
+        const data: JobStatusData = await res.json();
+        if (cancelled) return;
+
+        setJobStatus(data);
+
+        if (data.status === 'done') {
           setResultUrl(`/reels-media/${jobId}.mp4`);
-          // Note: we leave the job in state so the user can download it. 
-          // They must manually click "clearJob" to dismiss the UI.
-        } else if (d.status === 'error') {
-          setGenError(d.error || 'حدث خطأ غير متوقع أثناء توليد الفيديو.');
-        } else {
-          // Still processing, poll again after 2s
-          setTimeout(poll, 2000);
+          return;
         }
-      } catch (err) {
-        if (!isPolling) return;
-        // On transient network errors, keep polling but maybe wait a bit longer
-        setTimeout(poll, 3000);
+        if (data.status === 'error') {
+          setGenError(data.error || data.message || 'حدث خطأ أثناء إنشاء الفيديو');
+          return;
+        }
+      } catch {
+        // Keep polling on transient network hiccups
+      }
+      if (!cancelled) {
+        timer = setTimeout(poll, 1200);
       }
     };
 
     poll();
-
     return () => {
-      isPolling = false;
+      cancelled = true;
+      if (timer) clearTimeout(timer);
     };
   }, [jobId]);
 
+  const startClientJob = () => {
+    setJobIdState('client-job');
+    setJobStatus({ status: 'processing', progress: 0, message: 'بدء تهيئة المهمة...' });
+    setResultUrl(null);
+    setGenError(null);
+  };
+
+  const updateClientProgress = (progress: number, message: string) => {
+    setJobStatus((prev) => (prev ? { ...prev, progress, message } : { status: 'processing', progress, message }));
+  };
+
+  const finishClientJob = (blobUrl: string, caption?: any) => {
+    setJobStatus({ status: 'done', progress: 100, message: 'اكتمل الفيديو بنجاح!', caption });
+    setResultUrl(blobUrl);
+  };
+
+  const setClientError = (error: string) => {
+    setJobStatus({ status: 'error', progress: 0, message: 'حدث خطأ' });
+    setGenError(error);
+  };
+
   return (
-    <ReelsJobContext.Provider value={{ jobId, jobStatus, resultUrl, genError, setJobId, clearJob }}>
+    <ReelsJobContext.Provider
+      value={{
+        jobId,
+        jobStatus,
+        resultUrl,
+        genError,
+        setJobId,
+        clearJob,
+        startClientJob,
+        updateClientProgress,
+        finishClientJob,
+        setClientError,
+      }}
+    >
       {children}
     </ReelsJobContext.Provider>
   );

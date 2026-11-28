@@ -1,79 +1,9 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { MapPin, Clock, Calendar, Bell, Volume2, Sun, Moon, Search, Globe, ChevronDown, CheckCircle2, Navigation, Settings2, RefreshCw, Sparkles, LocateFixed } from 'lucide-react';
+import { MapPin, Clock, Calendar, Bell, Volume2, Sun, Moon, Search, Globe, ChevronDown, CheckCircle2, Navigation, Settings2, RefreshCw, Sparkles, LocateFixed, AlarmClock } from 'lucide-react';
 import { CountrySelector } from './CountrySelector';
 import { CitySelector } from './CitySelector';
-
-const CONTINENTS: Record<string, string> = {
-    SA:'asia', EG:'africa', SY:'asia', LB:'asia', JO:'asia', PS:'asia',
-    IQ:'asia', AE:'asia', KW:'asia', QA:'asia', BH:'asia', OM:'asia',
-    YE:'asia', SD:'africa', LY:'africa', TN:'africa', DZ:'africa',
-    MA:'africa', MR:'africa', TR:'asia', IR:'asia', PK:'asia',
-    IN:'asia', BD:'asia', AF:'asia', ID:'asia', MY:'asia',
-    RU:'europe', CN:'asia', FR:'europe', GB:'europe', US:'americas',
-    CA:'americas', DE:'europe', IT:'europe', ES:'europe', NL:'europe',
-    SE:'europe', NO:'europe', DK:'europe', BE:'europe', CH:'europe',
-    AT:'europe', GR:'europe', BR:'americas', AR:'americas',
-    ZA:'africa', NG:'africa', SN:'africa', GH:'africa',
-    TH:'asia', SG:'asia', PH:'asia', VN:'asia',
-    NZ:'oceania', AU:'oceania', IE:'europe', PT:'europe',
-    PL:'europe', UA:'europe', RO:'europe', CZ:'europe',
-    HU:'europe', FI:'europe', BA:'europe', AL:'europe',
-    XK:'europe', MK:'europe', TM:'asia', UZ:'asia',
-    KZ:'asia', AZ:'asia', TJ:'asia', KG:'asia',
-    AM:'asia', GE:'asia', CY:'europe', MT:'europe',
-    IS:'europe', LU:'europe', MC:'europe', LI:'europe',
-    SM:'europe', AD:'europe', MD:'europe', BY:'europe',
-    LT:'europe', LV:'europe', EE:'europe', SK:'europe',
-    SI:'europe', HR:'europe', RS:'europe', ME:'europe',
-    BG:'europe', SO:'africa', DJ:'africa', KM:'africa',
-    JP:'asia', KR:'asia',
-};
-
-const COUNTRY_METHODS: Record<string, { method: number; name: string; school?: number; adjustH?: number }> = {
-    SA: { method: 4, name: 'أم القرى' },
-    EG: { method: 5, name: 'المصرية العامة', adjustH: 1 },
-    SY: { method: 3, name: 'رابطة العالم الإسلامي' },
-    LB: { method: 3, name: 'رابطة العالم الإسلامي' },
-    JO: { method: 3, name: 'رابطة العالم الإسلامي' },
-    PS: { method: 3, name: 'رابطة العالم الإسلامي' },
-    IQ: { method: 3, name: 'رابطة العالم الإسلامي' },
-    AE: { method: 8, name: 'دبي - الخليج' },
-    KW: { method: 9, name: 'الكويت' },
-    QA: { method: 10, name: 'قطر' },
-    BH: { method: 4, name: 'أم القرى' },
-    OM: { method: 8, name: 'الخليج' },
-    YE: { method: 3, name: 'رابطة العالم الإسلامي' },
-    SD: { method: 5, name: 'المصرية العامة' },
-    LY: { method: 5, name: 'المصرية العامة' },
-    TN: { method: 3, name: 'رابطة العالم الإسلامي' },
-    DZ: { method: 3, name: 'رابطة العالم الإسلامي' },
-    MA: { method: 3, name: 'رابطة العالم الإسلامي' },
-    MR: { method: 3, name: 'رابطة العالم الإسلامي' },
-    TR: { method: 13, name: 'ديانيت التركية' },
-    IR: { method: 7, name: 'طهران' },
-    PK: { method: 1, name: 'كراتشي' },
-    IN: { method: 1, name: 'كراتشي' },
-    BD: { method: 1, name: 'كراتشي' },
-    AF: { method: 1, name: 'كراتشي' },
-    ID: { method: 3, name: 'رابطة العالم الإسلامي' },
-    MY: { method: 3, name: 'رابطة العالم الإسلامي' },
-    RU: { method: 14, name: 'روسيا' },
-    CN: { method: 3, name: 'رابطة العالم الإسلامي' },
-};
-
-const getMethodForCountry = (code: string) => COUNTRY_METHODS[code] || { method: 3, name: 'رابطة العالم الإسلامي' };
-
-const adjustTimes = (timings: Record<string, string>, h: number) => {
-    if (!h) return timings;
-    const r: Record<string, string> = {};
-    for (const [k, v] of Object.entries(timings)) {
-        const [hh, mm] = v.split(':').map(Number);
-        const total = hh + h;
-        r[k] = `${total >= 24 ? total - 24 : total < 0 ? total + 24 : total}:${mm.toString().padStart(2, '0')}`;
-    }
-    return r;
-};
+import { getMethodForCountry, getLocalDate, getNowInTz, fetchTimingsForDate } from '../services/prayerService';
 
 const to12h = (t: string) => {
     if (!t) return t;
@@ -82,6 +12,8 @@ const to12h = (t: string) => {
     const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
     return `${h12}:${m.toString().padStart(2, '0')} ${period}`;
 };
+
+const isPrayer = (name: string) => name !== 'الشروق' && name !== 'الغروب';
 
 const geocodeCity = async (city: string, countryCode: string) => {
     const res = await fetch(
@@ -99,11 +31,13 @@ export const PrayerTimes: React.FC = () => {
     const [city, setCity] = useState<string>('');
     const [isAutoLocation, setIsAutoLocation] = useState(true);
     const [nextPrayer, setNextPrayer] = useState<{ name: string; time: string; remaining: { h: string; m: string }; percent: number } | null>(null);
+    const [currentPrayer, setCurrentPrayer] = useState<{ name: string; time: string } | null>(null);
     const [loading, setLoading] = useState(true);
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
     const [isAlertActive, setIsAlertActive] = useState(false);
     const [notificationToast, setNotificationToast] = useState<{ message: string; type: 'success' | 'info' } | null>(null);
     const [activeMethod, setActiveMethod] = useState<string>('رابطة العالم الإسلامي');
+    const [prayerTimeZone, setPrayerTimeZone] = useState<string | null>(null);
     const [currentTime, setCurrentTime] = useState(new Date());
     const containerRef = useRef<HTMLDivElement>(null);
     const isFetching = useRef(false);
@@ -138,16 +72,22 @@ export const PrayerTimes: React.FC = () => {
                 const detectedLoc = geoData.address.city || geoData.address.town || geoData.address.state || 'موقع غير معروف';
                 setLocation(detectedLoc);
 
-                const date = new Date().toISOString().split('T')[0];
                 const countryCode = (geoData.address?.country_code || '').toUpperCase();
                 const methodInfo = getMethodForCountry(countryCode);
-                let url = `https://api.aladhan.com/v1/timings/${date}?latitude=${latitude}&longitude=${longitude}&method=${methodInfo.method}`;
-                if (methodInfo.school) url += `&school=${methodInfo.school}`;
                 setActiveMethod(methodInfo.name);
 
-                const prayerRes = await fetch(url);
-                const prayerData = await prayerRes.json();
-                setPrayerTimes(adjustTimes(prayerData.data.timings, methodInfo.adjustH || 0));
+                const result = await fetchTimingsForDate((date) => {
+                    let url = `https://api.aladhan.com/v1/timings/${date}?latitude=${latitude}&longitude=${longitude}&method=${methodInfo.method}`;
+                    if (methodInfo.school) url += `&school=${methodInfo.school}`;
+                    return url;
+                });
+
+                if (result) {
+                    setPrayerTimeZone(result.timezone);
+                    setPrayerTimes(result.timings);
+                } else {
+                    throw new Error('No data');
+                }
             } catch (error) {
                 console.error('Error fetching data:', error);
                 setLocation('خطأ في جلب البيانات');
@@ -171,37 +111,34 @@ export const PrayerTimes: React.FC = () => {
         if (!cityName || !countryCode) return;
         setLoading(true);
         try {
-            const date = new Date().toISOString().split('T')[0];
             const methodInfo = getMethodForCountry(countryCode);
             setActiveMethod(methodInfo.name);
 
-            const continent = CONTINENTS[countryCode] || 'asia';
-
-            if (continent === 'asia') {
+            let result = await fetchTimingsForDate((date) => {
                 let url = `https://api.aladhan.com/v1/timingsByCity/${date}?city=${encodeURIComponent(cityName)}&country=${encodeURIComponent(countryCode)}&method=${methodInfo.method}`;
                 if (methodInfo.school) url += `&school=${methodInfo.school}`;
-                const prayerRes = await fetch(url);
-                const prayerData = await prayerRes.json();
-                if (prayerData.data && prayerData.data.timings) {
-                    setPrayerTimes(adjustTimes(prayerData.data.timings, methodInfo.adjustH || 0));
-                    setLocation(`${cityName}، ${countryCode}`);
-                    return;
-                }
+                return url;
+            });
+
+            if (!result) {
+                const coords = await geocodeCity(cityName, countryCode);
+                if (!coords) throw new Error('لم نتمكن من تحديد إحداثيات المدينة');
+
+                result = await fetchTimingsForDate((date) => {
+                    let url = `https://api.aladhan.com/v1/timings/${date}?latitude=${coords.lat}&longitude=${coords.lon}&method=${methodInfo.method}`;
+                    if (methodInfo.school) url += `&school=${methodInfo.school}`;
+                    return url;
+                });
             }
 
-            const coords = await geocodeCity(cityName, countryCode);
-            if (!coords) throw new Error('لم نتمكن من تحديد إحداثيات المدينة');
+            if (!result) throw new Error('لم نتمكن من تحديد المدينة');
 
-            let url = `https://api.aladhan.com/v1/timings/${date}?latitude=${coords.lat}&longitude=${coords.lon}&method=${methodInfo.method}`;
-            if (methodInfo.school) url += `&school=${methodInfo.school}`;
-            const prayerRes = await fetch(url);
-            const prayerData = await prayerRes.json();
-            if (prayerData.data && prayerData.data.timings) {
-                setPrayerTimes(adjustTimes(prayerData.data.timings, methodInfo.adjustH || 0));
-                setLocation(`${cityName}، ${countryCode}`);
-            }
+            setPrayerTimeZone(result.timezone);
+            setPrayerTimes(result.timings);
+            setLocation(`${cityName}، ${countryCode}`);
         } catch (error) {
             console.error('Error fetching by city:', error);
+            setLocation('تعذر تحديد المدينة');
         } finally {
             setLoading(false);
         }
@@ -211,8 +148,8 @@ export const PrayerTimes: React.FC = () => {
         if (!prayerTimes) return;
 
         const timer = setInterval(() => {
-            const now = new Date();
-            const currentTime = now.getHours() * 60 + now.getMinutes();
+            const now = getNowInTz(prayerTimeZone);
+            const currentTime = now.h * 60 + now.m;
 
             const prayers = [
                 { name: 'الفجر', id: 'Fajr', time: prayerTimes.Fajr },
@@ -262,6 +199,8 @@ export const PrayerTimes: React.FC = () => {
                 percent: Math.min(100, Math.max(0, percent))
             });
 
+            setCurrentPrayer({ name: prev.name, time: prev.time });
+
             // Trigger notification at prayer time
             if (isAlertActive && hours === 0 && mins === 0) {
                 const lastNotif = localStorage.getItem('last_prayer_notif');
@@ -279,7 +218,7 @@ export const PrayerTimes: React.FC = () => {
         }, 1000);
 
         return () => clearInterval(timer);
-    }, [prayerTimes, isAlertActive]);
+    }, [prayerTimes, isAlertActive, prayerTimeZone]);
 
     const prayerOrder = [
         { id: 'Fajr', name: 'الفجر', icon: <Sun className="opacity-50" /> },
@@ -377,15 +316,15 @@ export const PrayerTimes: React.FC = () => {
                                 <div className="flex-1 min-w-0">
                                     <div className="flex items-center gap-2 text-[10px] text-emerald-400/70 font-bold mb-0.5">
                                         <Clock size={10} />
-                                        <span>{currentTime.toLocaleDateString('ar-SA', { weekday: 'long', day: 'numeric', month: 'long' })}</span>
+                                        <span>{currentTime.toLocaleDateString('ar-SA', { timeZone: prayerTimeZone || undefined, weekday: 'long', day: 'numeric', month: 'long' })}</span>
                                         <span className="w-px h-3 bg-emerald-500/20"></span>
                                         <span dir="ltr" className="tabular-nums">
-                                            {(() => { const h = currentTime.getHours(); const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h; return `${h12}:${currentTime.getMinutes().toString().padStart(2, '0')}`; })()}
+                                            {(() => { const n = getNowInTz(prayerTimeZone); const h = n.h; const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h; return `${h12}:${n.m.toString().padStart(2, '0')}`; })()}
                                         </span>
-                                        <span className="text-[8px]">{currentTime.getHours() >= 12 ? 'م' : 'ص'}</span>
+                                        <span className="text-[8px]">{(() => { const n = getNowInTz(prayerTimeZone); return n.h >= 12 ? 'م' : 'ص'; })()}</span>
                                         <span className="w-px h-3 bg-emerald-500/20"></span>
                                         <span className="text-[8px] text-gray-500" dir="ltr">
-                                            UTC{currentTime.getTimezoneOffset() === 0 ? '' : (currentTime.getTimezoneOffset() > 0 ? '-' : '+')}{Math.abs(currentTime.getTimezoneOffset() / 60)}
+                                            {prayerTimeZone || `UTC${currentTime.getTimezoneOffset() === 0 ? '' : (currentTime.getTimezoneOffset() > 0 ? '-' : '+')}${Math.abs(currentTime.getTimezoneOffset() / 60)}`}
                                         </span>
                                     </div>
                                     <div className="flex items-center gap-2">
@@ -438,6 +377,7 @@ export const PrayerTimes: React.FC = () => {
                         <p className="text-sm font-bold text-gray-400">جاري التحديث</p>
                     </div>
                 ) : nextPrayer && (
+                    <>
                     <div className="grid grid-cols-3 md:grid-cols-6 gap-2 md:gap-3">
                         {prayerOrder.map((prayer, idx) => {
                             const isNext = nextPrayer?.name === prayer.name;
@@ -459,6 +399,78 @@ export const PrayerTimes: React.FC = () => {
                             );
                         })}
                     </div>
+
+                    {currentPrayer && (
+                    <div className="relative overflow-hidden rounded-[2rem] md:rounded-[2.5rem] border border-emerald-500/30 bg-gradient-to-br from-emerald-500/15 via-[#0f172a]/90 to-teal-500/10 p-5 md:p-8 shadow-2xl shadow-emerald-900/40 animate-in fade-in slide-in-from-bottom-8 duration-700">
+                        <div className="absolute -top-16 -left-16 w-48 h-48 bg-emerald-500/20 rounded-full blur-3xl pointer-events-none"></div>
+                        <div className="absolute -bottom-20 -right-10 w-56 h-56 bg-teal-500/15 rounded-full blur-3xl pointer-events-none"></div>
+                        <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-l from-transparent via-emerald-400/70 to-transparent pointer-events-none"></div>
+
+                        <div className="relative z-10">
+                            <div className="flex items-center justify-between mb-5">
+                                <div className="flex items-center gap-2.5">
+                                    <div className="w-10 h-10 md:w-11 md:h-11 rounded-xl md:rounded-2xl bg-gradient-to-br from-emerald-400 to-emerald-600 text-white flex items-center justify-center shadow-lg shadow-emerald-900/50">
+                                        <AlarmClock size={20} />
+                                    </div>
+                                    <div>
+                                        <p className="text-[9px] font-black text-emerald-400 uppercase mb-0.5">تتبّع صلواتك اليوم</p>
+                                        <h3 className="text-base md:text-lg font-black text-white leading-tight">الصلاة الآن والقادمة</h3>
+                                    </div>
+                                </div>
+                                <span className="hidden md:flex items-center gap-1.5 text-[9px] text-gray-500 font-bold bg-white/5 border border-white/10 px-2.5 py-1.5 rounded-full">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                                    تحديث مباشر كل ثانية
+                                </span>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-3 md:gap-5">
+                                <div className="relative rounded-2xl md:rounded-3xl bg-black/30 border border-emerald-500/30 p-4 md:p-6 text-center overflow-hidden">
+                                    <div className="absolute inset-x-0 -top-10 h-24 bg-emerald-500/10 blur-2xl rounded-full pointer-events-none"></div>
+                                    <div className="relative z-10">
+                                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] md:text-[10px] font-black mb-3">
+                                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+                                            {isPrayer(currentPrayer.name) ? 'الصلاة الآن' : 'الآن'}
+                                        </div>
+                                        <p className="font-black text-white text-2xl md:text-4xl mb-1">{currentPrayer.name}</p>
+                                        <p className="text-emerald-300 font-black text-xl md:text-3xl tabular-nums tracking-tight">{to12h(currentPrayer.time)}</p>
+                                    </div>
+                                </div>
+
+                                <div className="relative rounded-2xl md:rounded-3xl bg-black/30 border border-teal-500/20 p-4 md:p-6 text-center overflow-hidden">
+                                    <div className="absolute inset-x-0 -top-10 h-24 bg-teal-500/10 blur-2xl rounded-full pointer-events-none"></div>
+                                    <div className="relative z-10">
+                                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-500/15 border border-teal-500/40 text-teal-300 text-[9px] md:text-[10px] font-black mb-3">
+                                            <Clock size={10} />
+                                            {isPrayer(nextPrayer.name) ? 'الصلاة القادمة' : 'القادمة'}
+                                        </div>
+                                        <p className="font-black text-white text-2xl md:text-4xl mb-1">{nextPrayer.name}</p>
+                                        <p className="text-teal-300 font-black text-xl md:text-3xl tabular-nums tracking-tight">{to12h(nextPrayer.time)}</p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="mt-5 md:mt-6">
+                                <div className="flex items-center justify-between mb-2">
+                                    <span className="text-[10px] md:text-xs font-black text-gray-400">متبقي على {isPrayer(nextPrayer.name) ? `صلاة ${nextPrayer.name}` : nextPrayer.name}</span>
+                                    <span className="flex items-center gap-1.5 text-emerald-400 font-black text-base md:text-xl tabular-nums">
+                                        <span className="bg-emerald-500/15 border border-emerald-500/30 rounded-lg px-2 py-0.5 min-w-[2.2ch] text-center">{nextPrayer.remaining.h.padStart(2, '0')}</span>
+                                        <span className="text-[9px] text-emerald-400/60">س</span>
+                                        <span className="bg-emerald-500/15 border border-emerald-500/30 rounded-lg px-2 py-0.5 min-w-[2.2ch] text-center">{nextPrayer.remaining.m.padStart(2, '0')}</span>
+                                        <span className="text-[9px] text-emerald-400/60">د</span>
+                                    </span>
+                                </div>
+                                <div className="w-full h-2.5 md:h-3 bg-black/40 rounded-full overflow-hidden border border-white/5">
+                                    <div className="h-full rounded-full bg-gradient-to-l from-emerald-400 via-emerald-500 to-teal-400 shadow-[0_0_12px_rgba(16,185,129,0.5)] transition-all duration-1000" style={{ width: `${Math.min(100, Math.max(0, 100 - nextPrayer.percent))}%` }}></div>
+                                </div>
+                                <div className="flex justify-between mt-1.5 text-[8px] md:text-[9px] font-bold text-gray-600">
+                                    <span>{currentPrayer.name}</span>
+                                    <span>{nextPrayer.name}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    )}
+                    </>
                 )}
             </div>
         </div>

@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 
 import { useReelsJob } from './ReelsJobContext';
+import { pickSmartPassage } from '../services/reelsAiPicker';
 
 interface ReelsStudioProps { onBack: () => void; }
 
@@ -91,7 +92,7 @@ export const ReelsStudio: React.FC<ReelsStudioProps> = ({ onBack }) => {
   const [selectedOutro, setSelectedOutro] = useState<string | null>(null);
 
   // Step 5 – generation
-  const { jobId, jobStatus, resultUrl, genError, setJobId, clearJob } = useReelsJob();
+  const { jobId, jobStatus, resultUrl, genError, setJobId, clearJob, setClientError } = useReelsJob();
 
   // Restore view if coming back with an active job
   useEffect(() => {
@@ -211,22 +212,21 @@ export const ReelsStudio: React.FC<ReelsStudioProps> = ({ onBack }) => {
   const smartPickSurah = async () => {
     setSmartSurahLoading(true);
     try {
-      const d = await fetch('/api/reels/ai-pick', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ durationSeconds: selectedDuration }),
-      }).then(r => r.json());
-      if (d.error) throw new Error(d.error);
-      const found = surahs.find(s => s.number === d.passage.surahNumber);
+      const fallbackReciter = selectedReciter?.identifier || (featuredReciters.length > 0 ? featuredReciters[0].identifier : 'ar.alafasy');
+      const passage = await pickSmartPassage(selectedDuration, fallbackReciter);
+      
+      const found = surahs.find(s => s.number === passage.surahNumber);
       if (found) {
         setSelectedSurah(found);
-        setStartAyah(d.passage.startAyah);
-        setEndAyah(d.passage.endAyah);
+        setStartAyah(passage.startAyah);
+        setEndAyah(passage.endAyah);
         setShowManualRange(false);
         setTimeout(() => setStep(2), 300);
       }
-    } catch { /* ignore – user can pick manually */ }
-    finally { setSmartSurahLoading(false); }
+    } catch (e: any) {
+       console.error(e);
+       // ignore – user can pick manually
+    } finally { setSmartSurahLoading(false); }
   };
 
   const startGeneration = async (
@@ -238,18 +238,32 @@ export const ReelsStudio: React.FC<ReelsStudioProps> = ({ onBack }) => {
       endAyah,
       reciterEdition: selectedReciter!.identifier,
       backgroundVideoUrl: (bgTab === 'smart' ? smartBgResult?.videoFile : selectedBg?.videoFile) || '',
-      outroId: selectedOutro!,
+      outroId: selectedOutro || outros[0]?.id || '',
     };
     clearJob();
+
     try {
-      const d = await fetch('/api/reels/generate', {
+      const res = await fetch('/api/reels/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(p),
-      }).then(r => r.json());
-      if (d.error) throw new Error(d.error);
-      setJobId(d.jobId);
-    } catch (e: any) { alert(e.message || 'حدث خطأ غير متوقع'); }
+        body: JSON.stringify({
+          surahNumber: p.surahNumber,
+          startAyah: p.startAyah,
+          endAyah: p.endAyah,
+          reciterEdition: p.reciterEdition,
+          backgroundVideoUrl: p.backgroundVideoUrl,
+          outroId: p.outroId,
+          showTranslation: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.jobId) {
+        throw new Error(data.error || 'تعذر بدء إنشاء الفيديو');
+      }
+      setJobId(data.jobId);
+    } catch (e: any) {
+      setClientError(e.message || 'حدث خطأ غير متوقع أثناء بدء المعالجة');
+    }
   };
 
   // ── Full Auto mode ────────────────────────────────────────────────────────
@@ -259,47 +273,45 @@ export const ReelsStudio: React.FC<ReelsStudioProps> = ({ onBack }) => {
     setAutoPickResult(null);
     setAutoMsgIdx(0);
     try {
-      const d = await fetch('/api/reels/ai-pick', {
+      const res = await fetch('/api/reels/ai-pick', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ durationSeconds: aiDuration, reciterEdition: aiReciter === 'auto' ? undefined : aiReciter }),
-      }).then(r => r.json());
-      if (d.error) throw new Error(d.error);
-      if (!d.background) throw new Error('PEXELS_API_KEY غير مُضاف — لا يمكن اختيار خلفية تلقائياً');
-      setAutoPickResult(d);
+        body: JSON.stringify({
+          durationSeconds: aiDuration,
+          reciterEdition: aiReciter === 'auto' ? undefined : aiReciter,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || 'تعذر الاختيار التلقائي');
+      if (!data.background?.videoFile) {
+        throw new Error('لم يتم العثور على خلفية مناسبة — تأكد من PEXELS_API_KEY');
+      }
+
+      setAutoPickResult({
+        passage: data.passage,
+        reciter: data.reciter,
+        background: data.background,
+      });
       setAutoPhase('preview');
     } catch (e: any) {
-      alert(e.message || 'حدث خطأ');
-      setAutoPhase('idle');
+      setAutoError(e.message || 'حدث خطأ');
+      setAutoPhase('error');
     }
   }, [aiDuration, aiReciter]);
 
   const confirmAutoGenerate = async () => {
     if (!autoPickResult) return;
-    const outros_ = outros.length ? outros : await fetch('/api/reels/outros').then(r => r.json()).catch(() => []);
-    const outroId = outros_[0]?.id;
-    if (!outroId) { alert('لا توجد خاتمة متاحة'); return; }
 
     setAutoPhase('idle');
     setStep(5);
-    clearJob();
-
-    try {
-      const d = await fetch('/api/reels/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          surahNumber:      autoPickResult.passage.surahNumber,
-          startAyah:        autoPickResult.passage.startAyah,
-          endAyah:          autoPickResult.passage.endAyah,
-          reciterEdition:   autoPickResult.reciter.identifier,
-          backgroundVideoUrl: autoPickResult.background.videoFile,
-          outroId,
-        }),
-      }).then(r => r.json());
-      if (d.error) throw new Error(d.error);
-      setJobId(d.jobId);
-    } catch (e: any) { alert(e.message || 'فشل إنشاء الفيديو'); }
+    await startGeneration({
+      surahNumber: autoPickResult.passage.surahNumber,
+      startAyah: autoPickResult.passage.startAyah,
+      endAyah: autoPickResult.passage.endAyah,
+      reciterEdition: autoPickResult.reciter.identifier,
+      backgroundVideoUrl: autoPickResult.background.videoFile,
+      outroId: selectedOutro || outros[0]?.id || '',
+    });
   };
   // ── Derived ───────────────────────────────────────────────────────────────
   const filteredSurahs = useMemo(() => {
@@ -450,6 +462,35 @@ export const ReelsStudio: React.FC<ReelsStudioProps> = ({ onBack }) => {
               </motion.p>
             </AnimatePresence>
             <p className="text-white/40 text-xs">يرجى الانتظار...</p>
+          </motion.div>
+        )}
+
+        {autoPhase === 'error' && (
+          <motion.div key="auto-error"
+            initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+            className="mb-6 rounded-2xl border border-rose-500/30 bg-rose-950/30 backdrop-blur-xl p-6 text-center space-y-4"
+          >
+            <div className="w-14 h-14 mx-auto rounded-full bg-rose-500/20 flex items-center justify-center">
+              <AlertTriangle size={26} className="text-rose-400" />
+            </div>
+            <div>
+              <p className="text-rose-300 font-black text-base mb-1">تعذر الاختيار التلقائي بالذكاء الاصطناعي</p>
+              <p className="text-white/60 text-xs">{autoError || 'حدث خطأ غير متوقع، يرجى المحاولة مرة أخرى.'}</p>
+            </div>
+            <div className="flex items-center justify-center gap-3">
+              <button
+                onClick={runAutoMode}
+                className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition-colors"
+              >
+                إعادة المحاولة
+              </button>
+              <button
+                onClick={() => { setAutoPhase('idle'); setAutoError(null); }}
+                className="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-white/70 font-bold text-xs transition-colors"
+              >
+                رجوع
+              </button>
+            </div>
           </motion.div>
         )}
 
@@ -1028,40 +1069,58 @@ export const ReelsStudio: React.FC<ReelsStudioProps> = ({ onBack }) => {
                         <p className="text-white/40 text-sm mb-6">هل تريد تصديره؟ اختر الجودة المناسبة لجهازك</p>
 
                         <div className="flex flex-col gap-3">
-                          {jobStatus?.outputs ? jobStatus.outputs.map((out) => {
-                            const sizeLabel = out.sizeMb >= 1024 ? `${(out.sizeMb / 1024).toFixed(2)} GB` : `${out.sizeMb} MB`;
-                            return (
+                          {resultUrl && (!jobStatus || !jobStatus.outputs) ? (
                             <a 
-                              key={out.quality}
-                              href={`/api/reels/download/${jobId}?q=${out.quality}`}
-                              download
-                              className="flex items-center justify-between p-4 rounded-xl bg-white/5 hover:bg-emerald-500/10 border border-white/5 hover:border-emerald-500/30 transition-all group"
+                              href={resultUrl}
+                              download="Quran_Reel.mp4"
+                              className="flex items-center justify-between p-4 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 transition-all group"
                             >
                               <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 rounded-full bg-white/5 group-hover:bg-emerald-500/20 flex items-center justify-center text-white/50 group-hover:text-emerald-400 transition-colors">
+                                <div className="w-10 h-10 rounded-full bg-emerald-500/20 flex items-center justify-center text-emerald-400">
                                   <Download size={18} />
                                 </div>
                                 <div className="text-right">
-                                  <p className="text-white font-bold text-sm">جودة {out.quality}</p>
-                                  <p className="text-white/40 text-xs mt-0.5">
-                                    {out.quality === '2K' ? 'فائقة الدقة (موصى بها للمنصات)' : out.quality === '1080p' ? 'عالية جداً' : out.quality === '720p' ? 'متوسطة' : 'عادية'}
-                                  </p>
+                                  <p className="text-white font-bold text-sm">تحميل الفيديو</p>
+                                  <p className="text-white/40 text-xs mt-0.5">متاح الآن - جودة 1080p</p>
                                 </div>
                               </div>
-                              <div className="text-left">
-                                <span className="px-2 py-1 bg-black/40 text-emerald-300 border border-emerald-500/20 rounded-md text-[11px] font-mono font-bold whitespace-nowrap" dir="ltr">
-                                  {sizeLabel}
-                                </span>
-                              </div>
                             </a>
-                          )}) : (
+                          ) : jobStatus?.outputs ? (
+                            jobStatus.outputs.map((out) => {
+                              const sizeLabel = out.sizeMb >= 1024 ? `${(out.sizeMb / 1024).toFixed(2)} GB` : `${out.sizeMb} MB`;
+                              return (
+                              <a 
+                                key={out.quality}
+                                href={`/api/reels/download/${jobId}?q=${out.quality}`}
+                                download
+                                className="flex items-center justify-between p-4 rounded-xl bg-white/5 hover:bg-emerald-500/10 border border-white/5 hover:border-emerald-500/30 transition-all group"
+                              >
+                                <div className="flex items-center gap-3">
+                                  <div className="w-10 h-10 rounded-full bg-white/5 group-hover:bg-emerald-500/20 flex items-center justify-center text-white/50 group-hover:text-emerald-400 transition-colors">
+                                    <Download size={18} />
+                                  </div>
+                                  <div className="text-right">
+                                    <p className="text-white font-bold text-sm">جودة {out.quality}</p>
+                                    <p className="text-white/40 text-xs mt-0.5">
+                                      {out.quality === '2K' ? 'فائقة الدقة (موصى بها للمنصات)' : out.quality === '1080p' ? 'عالية جداً' : out.quality === '720p' ? 'متوسطة' : 'عادية'}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="text-left">
+                                  <span className="px-2 py-1 bg-black/40 text-emerald-300 border border-emerald-500/20 rounded-md text-[11px] font-mono font-bold whitespace-nowrap" dir="ltr">
+                                    {sizeLabel}
+                                  </span>
+                                </div>
+                              </a>
+                            )})
+                          ) : (
                             <div className="text-white/30 text-center py-6 text-sm flex items-center justify-center gap-2">
                               <Loader2 className="animate-spin shrink-0" size={16} /> جاري تجهيز الملفات...
                             </div>
                           )}
                         </div>
 
-                        <button onClick={() => { setJobId(null); setJobStatus(null); setResultUrl(null); setGenError(null); setStep(1); setSelectedSurah(null); setSelectedReciter(null); setSelectedBg(null); setSmartBgResult(null); }}
+                        <button onClick={() => { clearJob(); setStep(1); setSelectedSurah(null); setSelectedReciter(null); setSelectedBg(null); setSmartBgResult(null); }}
                           className="mt-6 w-full py-3.5 bg-white/5 hover:bg-white/10 border border-white/10 text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-colors"
                         >
                           <RotateCcw size={16} /> ريلز جديد

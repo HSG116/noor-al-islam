@@ -22,6 +22,7 @@ async function generateSitemap() {
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`;
 
   for (const key of Object.keys(SEO_MAP)) {
+    if (key === 'ADMIN' || key === 'AUTH' || key === 'PROFILE') continue;
     const page = SEO_MAP[key as keyof typeof SEO_MAP];
     const loc = `${BASE_URL}${page.path}`;
     const priority = page.priority || 0.5;
@@ -49,6 +50,9 @@ async function generateRobots() {
   
   const robotsContent = `User-agent: *
 Allow: /
+Disallow: /admin
+Disallow: /auth
+Disallow: /api/
 
 Sitemap: ${BASE_URL}/sitemap.xml
 `;

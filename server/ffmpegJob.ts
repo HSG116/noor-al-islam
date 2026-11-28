@@ -15,7 +15,7 @@ import { searchMultipleBackgrounds } from './pexelsClient';
 export type JobStatus = 'queued' | 'fetching' | 'rendering' | 'done' | 'error';
 
 export interface JobOutput {
-  quality: '1080p' | '720p' | '480p';
+  quality: '1080p' | '720p' | '480p' | '2K';
   path: string;
   sizeMb: number;
 }
@@ -175,10 +175,31 @@ export interface Segment {
 
 import * as fontkit from 'fontkit';
 
-const FONTS_DIR = path.resolve('fontss/QCF2BSMLfonts');
+const FONTS_DIR = path.resolve('public/fontss/QCF2BSMLfonts');
+const UI_FONTS_DIR = path.resolve('public/fonts/fonts');
 
 // Cache loaded fontkit Font objects (much faster than re-parsing from disk)
 const fontkitCache = new Map<number, any>();
+let cachedInterFont: any = null;
+let cachedAmiriFont: any = null;
+
+function getInterFont(): any {
+  if (!cachedInterFont) {
+    const p = path.join(UI_FONTS_DIR, 'Inter-Medium.ttf');
+    if (fs.existsSync(p)) cachedInterFont = fontkit.openSync(p);
+  }
+  return cachedInterFont;
+}
+
+function getAmiriFont(): any {
+  if (!cachedAmiriFont) {
+    const boldPath = path.join(UI_FONTS_DIR, 'Amiri-Bold.ttf');
+    const regPath = path.join(UI_FONTS_DIR, 'Amiri-Regular.ttf');
+    if (fs.existsSync(boldPath)) cachedAmiriFont = fontkit.openSync(boldPath);
+    else if (fs.existsSync(regPath)) cachedAmiriFont = fontkit.openSync(regPath);
+  }
+  return cachedAmiriFont;
+}
 
 function getQCFFont(pageNum: number): any {
   const cached = fontkitCache.get(pageNum);
@@ -267,17 +288,35 @@ function measureQCFWidth(text: string, font: any, fontSize: number): number {
   return totalAdvance * scale;
 }
 
-function wrapText(text: string, maxChars: number): string[] {
-  const words = text.split(/\s+/);
+function wrapTextByWidth(text: string, font: any | null, fontSize: number, maxWidthPx: number): string[] {
+  const words = text.trim().split(/\s+/);
+  if (!words.length) return [];
+  if (!font) {
+    const approxChars = Math.max(20, Math.floor((maxWidthPx / fontSize) * 1.8));
+    const lines: string[] = [];
+    let cur = '';
+    for (const w of words) {
+      if (!cur) { cur = w; continue; }
+      if (cur.length + w.length + 1 > approxChars) {
+        lines.push(cur);
+        cur = w;
+      } else {
+        cur += ' ' + w;
+      }
+    }
+    if (cur) lines.push(cur);
+    return lines;
+  }
+
   const lines: string[] = [];
   let current = '';
   for (const w of words) {
-    if (!current) { current = w; continue; }
-    if (current.length + w.length + 1 > maxChars) {
+    const candidate = current ? `${current} ${w}` : w;
+    if (current && measureQCFWidth(candidate, font, fontSize) > maxWidthPx) {
       lines.push(current);
       current = w;
     } else {
-      current += ' ' + w;
+      current = candidate;
     }
   }
   if (current) lines.push(current);
@@ -288,13 +327,13 @@ function wrapText(text: string, maxChars: number): string[] {
  * Choose an appropriate base Arabic font size based on glyph count.
  */
 function computeArabicFontSize(glyphCount: number): number {
-  if (glyphCount <= 4)   return 100;
-  if (glyphCount <= 7)   return 85;
-  if (glyphCount <= 10)  return 75;
-  if (glyphCount <= 15)  return 65;
-  if (glyphCount <= 20)  return 55;
-  if (glyphCount <= 30)  return 45;
-  return 40;
+  if (glyphCount <= 4)   return 98;
+  if (glyphCount <= 7)   return 86;
+  if (glyphCount <= 10)  return 76;
+  if (glyphCount <= 15)  return 66;
+  if (glyphCount <= 20)  return 58;
+  if (glyphCount <= 30)  return 48;
+  return 42;
 }
 
 async function buildTextOverlays(
@@ -305,9 +344,13 @@ async function buildTextOverlays(
   showTranslation: boolean,
 ): Promise<{ textPaths: string[] }> {
   const textPaths: string[] = [];
-  const MAX_TEXT_WIDTH = Math.round(width * 0.85);
-  const topSafe = Math.round(height * 0.12);
-  const bottomSafe = Math.round(height * 0.88);
+  const MAX_ARABIC_WIDTH = Math.round(width * 0.84); // 907px on 1080p (86px safe margin each side)
+  const MAX_TRANS_WIDTH = Math.round(width * 0.76);  // 820px on 1080p (130px safe margin each side)
+  const topSafe = Math.round(height * 0.16);         // 307px — clear of top Reels UI & watermark
+  const bottomSafe = Math.round(height * 0.80);      // 1536px — clear of bottom Reels caption/buttons
+
+  const interFont = getInterFont();
+  const amiriFont = getAmiriFont();
 
   for (let i = 0; i < segments.length; i++) {
     const s = segments[i];
@@ -322,142 +365,180 @@ async function buildTextOverlays(
       qcfFont = getQCFFont(s.v2Page!);
       const glyphWords = s.codeV2!.trim().split(/\s+/);
       arabicFs = computeArabicFontSize(glyphWords.length);
-      
+
       if (s.isLastPartOfAyah && glyphWords.length > 1) {
         const lastWord = glyphWords.pop();
         arLine = glyphWords.join(' ') + '      ' + lastWord;
       } else {
         arLine = s.codeV2!;
       }
-      
-      // Force single line: if it's too wide, scale font size down
-      let w = measureQCFWidth(arLine, qcfFont, arabicFs);
-      if (w > MAX_TEXT_WIDTH) {
-        arabicFs = arabicFs * (MAX_TEXT_WIDTH / w);
+
+      const w = measureQCFWidth(arLine, qcfFont, arabicFs);
+      if (w > MAX_ARABIC_WIDTH) {
+        arabicFs = arabicFs * (MAX_ARABIC_WIDTH / w);
       }
     } else {
-      arabicFs = 72;
+      arabicFs = 70;
       const ornament = s.isLastPartOfAyah ? `   ۝${toEasternArabicNumeral(s.ayahNumber)}` : '';
       arLine = s.text + ornament;
-      // Very rough estimation for fallback font
-      const maxCharsAr = Math.floor((MAX_TEXT_WIDTH / arabicFs) * 2.0);
-      if (arLine.length > maxCharsAr) {
-        arabicFs = arabicFs * (maxCharsAr / arLine.length);
+      if (amiriFont) {
+        const w = measureQCFWidth(arLine, amiriFont, arabicFs);
+        if (w > MAX_ARABIC_WIDTH) arabicFs = arabicFs * (MAX_ARABIC_WIDTH / w);
       }
     }
 
-    const transFs = Math.max(22, Math.round(arabicFs * 0.35));
-    const surahFs = Math.max(18, Math.round(arabicFs * 0.3));
+    // ── Surah Header (placed ABOVE the Arabic Ayah) ──
+    const surahFs = 32;
+    const surahClean = s.surahNameArabic.replace(/^سُورَةُ\s*/, '').replace(/^سورة\s*/, '');
+    const surahText = `سورة ${surahClean}  •  الآية ${toEasternArabicNumeral(s.ayahNumber)}`;
 
-    // ── Wrap Translation ──
+    // ── English Translation (pixel-accurate wrapping, never clips) ──
+    let transFs = Math.min(31, Math.max(25, Math.round(arabicFs * 0.36)));
     let trLines: string[] = [];
     if (showTranslation && s.translation) {
-      const maxCharsTr = Math.floor((MAX_TEXT_WIDTH / transFs) * 2.2);
-      trLines = wrapText(s.translation, maxCharsTr);
-      if (trLines.length > 3) trLines = trLines.slice(0, 3); // max 3 lines
+      trLines = wrapTextByWidth(s.translation, interFont, transFs, MAX_TRANS_WIDTH);
+      if (trLines.length > 4) {
+        transFs = 25;
+        trLines = wrapTextByWidth(s.translation, interFont, transFs, MAX_TRANS_WIDTH);
+      }
+      if (trLines.length > 5) {
+        transFs = 23;
+        trLines = wrapTextByWidth(s.translation, interFont, transFs, MAX_TRANS_WIDTH);
+      }
     }
 
-    const surahText = `${s.surahNameArabic}  ·  الآية ${toEasternArabicNumeral(s.ayahNumber)}`;
+    // ── Vertical Composition (Surah Header -> Divider -> Hero Ayah -> Divider -> Translation) ──
+    const transLineHeight = Math.round(transFs * 1.48);
+    const gapSurahToArabic = Math.round(arabicFs * 0.55) + 28;
+    const gapArabicToDivider = Math.round(arabicFs * 0.42);
+    const gapDividerToTrans = 34;
 
-    // ── Vertical Layout ──
-    const gapArabicToTrans = Math.round(arabicFs * 0.35); // Closer gap!
-    const transLineHeight = transFs * 1.5;
-    const gapTransToSurah = Math.round(arabicFs * 0.35); // Closer gap!
+    // Anchor relative to Arabic baseline = 0
+    const surahRelY = -(arabicFs * 0.82 + gapSurahToArabic);
+    const topDividerRelY = surahRelY + 20;
+    const bottomDividerRelY = arabicFs * 0.30 + gapArabicToDivider;
+    const transFirstRelY = bottomDividerRelY + gapDividerToTrans + transFs;
+    const transLastRelY = trLines.length > 0
+      ? transFirstRelY + (trLines.length - 1) * transLineHeight
+      : arabicFs * 0.35;
 
-    let currentYOffset = 0; // Arabic baseline
-    
-    let transBaselineY = 0;
-    let surahBaselineY = 0;
-    
-    if (trLines.length > 0) {
-      // arabicFs * 0.3 accounts for Arabic text descent
-      currentYOffset += arabicFs * 0.3 + gapArabicToTrans + transFs; 
-      transBaselineY = currentYOffset;
-      currentYOffset += (trLines.length - 1) * transLineHeight;
-    }
-    
-    // transFs * 0.3 accounts for English text descent
-    currentYOffset += transFs * 0.3 + gapTransToSurah + surahFs;
-    surahBaselineY = currentYOffset;
-    
-    // Total block metrics
-    const blockTopOffset = -arabicFs * 0.85; // Approximate ascent of Arabic
-    const blockBottomOffset = surahBaselineY + surahFs * 0.3; // Approximate descent of Surah text
-    const totalContentHeight = blockBottomOffset - blockTopOffset;
+    const blockTopRel = surahRelY - surahFs;
+    const blockBottomRel = transLastRelY + (trLines.length > 0 ? transFs * 0.35 : 0);
+    const totalContentHeight = blockBottomRel - blockTopRel;
 
-    // Optical center (slightly above true center)
-    const opticalY = Math.round(height * 0.46);
+    // Optical center for 9:16 Reels (47% height — right in the sweet spot above bottom UI)
+    const opticalY = Math.round(height * 0.47);
     let blockTop = Math.round(opticalY - totalContentHeight / 2);
     if (blockTop < topSafe) blockTop = topSafe;
     if (blockTop + totalContentHeight > bottomSafe) blockTop = bottomSafe - totalContentHeight;
 
-    // ── Glassmorphism Box ──
-    const padX = Math.round(arabicFs * 0.8);
-    const padY = Math.round(arabicFs * 0.6);
-    const boxW = MAX_TEXT_WIDTH + padX * 2;
-    const boxH = totalContentHeight + padY * 2;
-    const boxL = Math.round((width - boxW) / 2);
-    const boxT = blockTop - padY;
-
-    // Screen Baselines
-    const arabicScreenY = blockTop - blockTopOffset;
-    const transScreenY = arabicScreenY + transBaselineY;
-    const surahScreenY = arabicScreenY + surahBaselineY;
+    const arabicScreenY = blockTop - blockTopRel;
+    const surahScreenY = arabicScreenY + surahRelY;
+    const topDividerY = arabicScreenY + topDividerRelY;
+    const bottomDividerY = arabicScreenY + bottomDividerRelY;
+    const transScreenY = arabicScreenY + transFirstRelY;
     const centerX = width / 2;
+
+    // Scrim band behind text block for crisp legibility on any background
+    const scrimTop = Math.max(0, Math.round(blockTop - 110));
+    const scrimHeight = Math.min(height - scrimTop, Math.round(totalContentHeight + 220));
 
     // ── Build SVG ──
     let svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <filter id="shadow">
-          <feGaussianBlur in="SourceAlpha" stdDeviation="5" />
+        <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+          <feGaussianBlur in="SourceAlpha" stdDeviation="6" />
           <feOffset dx="0" dy="3" />
-          <feComponentTransfer><feFuncA type="linear" slope="0.65"/></feComponentTransfer>
+          <feComponentTransfer><feFuncA type="linear" slope="0.78"/></feComponentTransfer>
           <feMerge>
             <feMergeNode />
             <feMergeNode in="SourceGraphic" />
           </feMerge>
         </filter>
-        <filter id="glow">
-          <feGaussianBlur in="SourceGraphic" stdDeviation="3" />
-          <feComponentTransfer><feFuncA type="linear" slope="0.35"/></feComponentTransfer>
+        <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+          <feGaussianBlur in="SourceAlpha" stdDeviation="4" />
+          <feOffset dx="0" dy="2" />
+          <feComponentTransfer><feFuncA type="linear" slope="0.72"/></feComponentTransfer>
+          <feMerge>
+            <feMergeNode />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <filter id="glow" x="-15%" y="-15%" width="130%" height="130%">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="4" />
+          <feComponentTransfer><feFuncA type="linear" slope="0.28"/></feComponentTransfer>
           <feMerge>
             <feMergeNode />
             <feMergeNode in="SourceGraphic" />
           </feMerge>
         </filter>
         <linearGradient id="goldGrad" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#F5E6C8" />
+          <stop offset="0%" stop-color="#F7EAD0" />
           <stop offset="50%" stop-color="#FFFFFF" />
-          <stop offset="100%" stop-color="#F5E6C8" />
+          <stop offset="100%" stop-color="#F7EAD0" />
+        </linearGradient>
+        <linearGradient id="scrimGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="rgba(0,0,0,0)" />
+          <stop offset="28%" stop-color="rgba(0,0,0,0.42)" />
+          <stop offset="72%" stop-color="rgba(0,0,0,0.42)" />
+          <stop offset="100%" stop-color="rgba(0,0,0,0)" />
+        </linearGradient>
+        <linearGradient id="dividerGold" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="rgba(234,215,167,0)" />
+          <stop offset="50%" stop-color="rgba(234,215,167,0.75)" />
+          <stop offset="100%" stop-color="rgba(234,215,167,0)" />
+        </linearGradient>
+        <linearGradient id="dividerSoft" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="rgba(255,255,255,0)" />
+          <stop offset="50%" stop-color="rgba(255,255,255,0.35)" />
+          <stop offset="100%" stop-color="rgba(255,255,255,0)" />
         </linearGradient>
       </defs>
+      <rect x="0" y="${scrimTop}" width="${width}" height="${scrimHeight}" fill="url(#scrimGrad)" />
     `;
 
-    // ── Arabic Quranic Text (rendered via fontkit paths) ──
+    // ── 1. Surah & Ayah Header (rendered via Amiri fontkit paths) ──
+    if (amiriFont) {
+      const { svg: surahPaths } = renderQCFToSvgPaths(surahText, amiriFont, surahFs, centerX, surahScreenY, '#EAD7A7');
+      svg += `<g filter="url(#softShadow)">${surahPaths}</g>\n`;
+    } else {
+      svg += `<text x="${centerX}" y="${surahScreenY}" font-family="'Amiri', serif" font-size="${surahFs}" fill="#EAD7A7" text-anchor="middle" direction="rtl" filter="url(#softShadow)">${escapeXml(surahText)}</text>\n`;
+    }
+    svg += `<rect x="${centerX - 90}" y="${topDividerY.toFixed(1)}" width="180" height="2" rx="1" fill="url(#dividerGold)" />\n`;
+
+    // ── 2. Hero Arabic Quranic Text (rendered via QCF2 fontkit paths) ──
     if (hasQCF && qcfFont) {
-      const { svg: glowSvg } = renderQCFToSvgPaths(arLine, qcfFont, arabicFs, centerX, arabicScreenY, 'rgba(255,255,255,0.15)');
+      const { svg: glowSvg } = renderQCFToSvgPaths(arLine, qcfFont, arabicFs, centerX, arabicScreenY, 'rgba(255,255,255,0.16)');
       svg += `<g transform="translate(0, 3)" filter="url(#glow)">${glowSvg}</g>\n`;
-      
+
       const { svg: pathsSvg } = renderQCFToSvgPaths(arLine, qcfFont, arabicFs, centerX, arabicScreenY, 'url(#goldGrad)');
       svg += `<g filter="url(#shadow)">${pathsSvg}</g>\n`;
+    } else if (amiriFont) {
+      const { svg: pathsSvg } = renderQCFToSvgPaths(arLine, amiriFont, arabicFs, centerX, arabicScreenY, '#FFFFFF');
+      svg += `<g filter="url(#shadow)">${pathsSvg}</g>\n`;
     } else {
-      // Fallback: plain text with system Arabic font
-      svg += `<text x="${centerX}" y="${arabicScreenY}" font-family="'Traditional Arabic', 'Amiri', serif" font-size="${arabicFs}" fill="white" text-anchor="middle" direction="rtl" filter="url(#shadow)">`;
-      svg += `<tspan x="${centerX}">${escapeXml(arLine)}</tspan>`;
-      svg += `</text>`;
+      svg += `<text x="${centerX}" y="${arabicScreenY}" font-family="'Amiri', serif" font-size="${arabicFs}" fill="white" text-anchor="middle" direction="rtl" filter="url(#shadow)">${escapeXml(arLine)}</text>\n`;
     }
 
-    // ── English Translation (system font — librsvg handles these fine) ──
+    // ── 3. Divider + English Translation (rendered via Inter fontkit paths) ──
     if (trLines.length > 0) {
-      let tLines = '';
-      trLines.forEach((l, idx) => {
-        tLines += `<tspan x="${centerX}" dy="${idx === 0 ? 0 : transLineHeight}">${escapeXml(l)}</tspan>`;
-      });
-      svg += `<text x="${centerX}" y="${transScreenY}" font-family="'Inter', 'Open Sans', sans-serif" font-size="${transFs}" fill="rgba(255,255,255,0.85)" text-anchor="middle" direction="ltr" filter="url(#shadow)">${tLines}</text>\n`;
+      svg += `<rect x="${centerX - 100}" y="${bottomDividerY.toFixed(1)}" width="200" height="1.5" rx="1" fill="url(#dividerSoft)" />\n`;
+      if (interFont) {
+        let trPathsAll = '';
+        trLines.forEach((line, idx) => {
+          const lineY = transScreenY + idx * transLineHeight;
+          const { svg: lineSvg } = renderQCFToSvgPaths(line, interFont, transFs, centerX, lineY, 'rgba(255,255,255,0.92)');
+          trPathsAll += lineSvg;
+        });
+        svg += `<g filter="url(#softShadow)">${trPathsAll}</g>\n`;
+      } else {
+        let tLines = '';
+        trLines.forEach((l, idx) => {
+          tLines += `<tspan x="${centerX}" dy="${idx === 0 ? 0 : transLineHeight}">${escapeXml(l)}</tspan>`;
+        });
+        svg += `<text x="${centerX}" y="${transScreenY}" font-family="sans-serif" font-size="${transFs}" fill="rgba(255,255,255,0.92)" text-anchor="middle" direction="ltr" filter="url(#softShadow)">${tLines}</text>\n`;
+      }
     }
-
-    // ── Surah Info ──
-    svg += `<text x="${centerX}" y="${surahScreenY}" font-family="'Traditional Arabic', 'Amiri', serif" font-size="${surahFs}" fill="rgba(255,255,255,0.6)" text-anchor="middle" direction="rtl" filter="url(#shadow)">${surahText}</text>\n`;
 
     svg += `</svg>`;
 
@@ -831,27 +912,38 @@ export async function runGenerateJob(job: Job, opts: GenerateOptions) {
     const wmPath = path.join(workDir, 'watermark.png');
     let wmPng: Buffer;
     try {
-      const logoBuffer = fs.readFileSync(path.resolve('logo', 'image.webp'));
+      const logoPath = fs.existsSync(path.resolve('public/logo.webp'))
+        ? path.resolve('public/logo.webp')
+        : path.resolve('public/logo', 'image.webp');
+      const logoBuffer = fs.readFileSync(logoPath);
       const logoResized = await sharp(logoBuffer).resize(40, 40).png().toBuffer();
       const logoBase64 = logoResized.toString('base64');
-      // Layout: [text on left] [logo on right]  — total ~280px wide, 50px tall
-      const wmSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="280" height="50">
+      // Layout: [text on left] [logo on right]  — total ~290px wide, 54px tall
+      const amiriFont = getAmiriFont();
+      const wmText = 'موقع نور الإسلام';
+      const wmTextSvg = amiriFont
+        ? renderQCFToSvgPaths(wmText, amiriFont, 22, 130, 34, 'rgba(255,255,255,0.92)').svg
+        : `<text x="225" y="34" text-anchor="end" fill="rgba(255,255,255,0.92)" font-family="Arial" font-size="18" font-weight="bold">${wmText}</text>`;
+      const wmSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="290" height="54">
         <defs>
           <filter id="wmshadow" x="-20%" y="-20%" width="140%" height="140%">
-            <feDropShadow dx="0" dy="1" stdDeviation="3" flood-color="#000" flood-opacity="0.7"/>
+            <feDropShadow dx="0" dy="1" stdDeviation="3" flood-color="#000" flood-opacity="0.75"/>
           </filter>
         </defs>
         <g filter="url(#wmshadow)">
-          <image x="235" y="5" width="40" height="40" href="data:image/png;base64,${logoBase64}" />
-          <text x="225" y="32" text-anchor="end" fill="rgba(255,255,255,0.9)" font-family="Arial" font-size="16" font-weight="bold">موقع نور الاسلام</text>
+          <image x="240" y="7" width="40" height="40" href="data:image/png;base64,${logoBase64}" />
+          ${wmTextSvg}
         </g>
       </svg>`;
       wmPng = await sharp(Buffer.from(wmSvg)).png().toBuffer();
     } catch (e) {
       // Fallback if logo not found
-      const fallbackSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50">
-        <text x="190" y="32" text-anchor="end" fill="rgba(255,255,255,0.9)" font-family="Arial" font-size="16" font-weight="bold">موقع نور الاسلام</text>
-      </svg>`;
+      const amiriFont = getAmiriFont();
+      const wmText = 'موقع نور الإسلام';
+      const wmTextSvg = amiriFont
+        ? renderQCFToSvgPaths(wmText, amiriFont, 22, 110, 34, 'rgba(255,255,255,0.92)').svg
+        : `<text x="190" y="34" text-anchor="end" fill="rgba(255,255,255,0.92)" font-family="Arial" font-size="18" font-weight="bold">${wmText}</text>`;
+      const fallbackSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="54">${wmTextSvg}</svg>`;
       wmPng = await sharp(Buffer.from(fallbackSvg)).png().toBuffer();
     }
     fs.writeFileSync(wmPath, wmPng);
@@ -903,8 +995,9 @@ export async function runGenerateJob(job: Job, opts: GenerateOptions) {
       '-filter_complex_script', fcScriptPath,
       '-map', `[vfinal]`, '-map', '1:a',
       '-t', String(totalAudioDuration),
-      '-c:v', 'libx264', '-preset', 'medium', '-crf', '17',
-      '-c:a', 'aac', '-b:a', '192k',
+      '-r', '30',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
+      '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2',
       '-pix_fmt', 'yuv420p',
       '-shortest',
       mainClip,
@@ -918,68 +1011,58 @@ export async function runGenerateJob(job: Job, opts: GenerateOptions) {
     const outroPath = getOutroPath(opts.outroId);
     if (!outroPath) throw new Error('الخاتمة المحددة غير موجودة');
 
-    // Step 1: Combine outro video (no audio) with scaled dimensions
+    // Normalize outro video + silent audio (explicitly strip any outro music via -map 0:v:0 -map 1:a:0)
     const outroNorm = path.join(workDir, 'outro-norm.mp4');
     await run('ffmpeg', [
-      '-y', '-i', outroPath,
+      '-y',
+      '-i', outroPath,
+      '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+      '-map', '0:v:0',
+      '-map', '1:a:0',
       '-vf', 'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30',
-      '-c:v', 'libx264', '-preset', 'medium', '-crf', '17',
-      '-an', // Ensure no audio from the outro
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
+      '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2',
       '-pix_fmt', 'yuv420p',
+      '-shortest',
       outroNorm,
     ]);
 
-    const mainNorm = path.join(workDir, 'main-norm.mp4');
-    await run('ffmpeg', ['-y', '-i', mainClip, '-vf', 'fps=30', '-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-c:a', 'aac', '-b:a', '192k', '-pix_fmt', 'yuv420p', mainNorm]);
-
     const finalConcatList = path.join(workDir, 'final-list.txt');
-    fs.writeFileSync(finalConcatList, `file '${mainNorm}'\nfile '${outroNorm}'\n`);
+    fs.writeFileSync(finalConcatList, `file '${mainClip.replace(/'/g, "'\\''")}'\nfile '${outroNorm.replace(/'/g, "'\\''")}'\n`);
     const outputPath = path.join(GENERATED_DIR, `${job.id}.mp4`);
     await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', finalConcatList, '-c', 'copy', outputPath]);
 
-    job.message = 'تجهيز الجودات المتعددة (2K, 720p, 480p)...';
-    job.progress = 90;
-    
+    job.message = 'تجهيز الجودات المتعددة (1080p, 720p, 480p)...';
+    job.progress = 92;
+
     const out1080 = outputPath;
-    const out2K = path.join(GENERATED_DIR, `${job.id}-2K.mp4`);
     const out720 = path.join(GENERATED_DIR, `${job.id}-720p.mp4`);
     const out480 = path.join(GENERATED_DIR, `${job.id}-480p.mp4`);
-
-    // Generate 2K — lanczos upscale + unsharp sharpening for crystal clarity
-    await run('ffmpeg', [
-      '-y', '-i', out1080,
-      '-vf', 'scale=1440:2560:flags=lanczos,unsharp=5:5:0.8:5:5:0.4',
-      '-c:v', 'libx264', '-preset', 'slow', '-crf', '15',
-      '-c:a', 'copy',
-      out2K
-    ]);
 
     // 720p — good balance of quality and size
     await run('ffmpeg', [
       '-y', '-i', out1080,
       '-vf', 'scale=720:1280:flags=lanczos',
-      '-c:v', 'libx264', '-preset', 'medium', '-crf', '21',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
       '-c:a', 'copy',
       out720
     ]);
-    
+
     // 480p — lightweight for sharing
     await run('ffmpeg', [
       '-y', '-i', out1080,
       '-vf', 'scale=480:854:flags=lanczos',
-      '-c:v', 'libx264', '-preset', 'medium', '-crf', '23',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
       '-c:a', 'copy',
       out480
     ]);
 
-    const stat2K = fs.statSync(out2K).size / (1024 * 1024);
     const stat1080 = fs.statSync(out1080).size / (1024 * 1024);
     const stat720 = fs.statSync(out720).size / (1024 * 1024);
     const stat480 = fs.statSync(out480).size / (1024 * 1024);
 
     job.resultFile = out1080;
     job.outputs = [
-      { quality: '2K', path: out2K, sizeMb: Number(stat2K.toFixed(1)) },
       { quality: '1080p', path: out1080, sizeMb: Number(stat1080.toFixed(1)) },
       { quality: '720p', path: out720, sizeMb: Number(stat720.toFixed(1)) },
       { quality: '480p', path: out480, sizeMb: Number(stat480.toFixed(1)) },

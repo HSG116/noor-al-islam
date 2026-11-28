@@ -47,6 +47,7 @@ if (isSupabaseConfigured) {
                 data: { subscription: { unsubscribe: () => {} } },
             }),
             signInWithPassword: noop,
+            signInWithOAuth: noop,
             signUp: noop,
             signOut: noop,
             getUser: () => Promise.resolve({ data: { user: null }, error: null }),
